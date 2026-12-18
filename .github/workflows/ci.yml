@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Test (golden + generated-code compilation)
+        run: cargo test --all-features
+
+      - name: Generate sample module from sealed fixture
+        run: |
+          mkdir -p target/generated
+          cargo run --quiet -- generate \
+            --grammar tests/fixtures/languages/http/http.parg.json \
+            --classification tests/fixtures/languages/http/http.smls.json \
+            --output target/generated/sample.rs
+          rustfmt --edition 2021 --check target/generated/sample.rs
+
+      - name: Compile and lint generated sample
+        run: |
+          mkdir -p target/generated-crate/src
+          cp target/generated/sample.rs target/generated-crate/src/lib.rs
+          printf '[package]\nname = "generated-sample"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n\n[workspace]\n' > target/generated-crate/Cargo.toml
+          cargo fmt --manifest-path target/generated-crate/Cargo.toml -- --check
+          cargo clippy --manifest-path target/generated-crate/Cargo.toml -- -D warnings
+          cargo build --manifest-path target/generated-crate/Cargo.toml
+
+      - name: Benchmark smoke (generated runtime)
+        run: cargo bench --bench tokenize

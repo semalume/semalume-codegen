@@ -1,0 +1,106 @@
+{
+  "language": "plaintext",
+  "cases": [
+    {
+      "name": "empty",
+      "input": "",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "plaintext",
+          "tokens": []
+        }
+      }
+    },
+    {
+      "name": "hello",
+      "input": "hello world\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "plaintext",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 12,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "unicode",
+      "input": "unicode 😀",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "plaintext",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 12,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "whitespace_runs",
+      "input": "a\n\t b\r\n  ",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "plaintext",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 9,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "astral_lines",
+      "input": "😀é\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "plaintext",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 7,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

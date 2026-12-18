@@ -1,0 +1,1686 @@
+#![allow(dead_code)]
+//! Standalone generated tokenization runtime.
+//!
+//! This template is emitted verbatim after the generated grammar/classification
+//! tables. It depends only on `std` and implements the accepted subset of the
+//! Semalume PARG parser, Parslet shape transformation, classification binding,
+//! embedded-language delegation, overlap resolution, and total-coverage gap
+//! policy.
+
+/// A classified token span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub offset: usize,
+    pub length: usize,
+    pub line: usize,
+    pub column: usize,
+    pub role: String,
+    pub modifiers: Vec<String>,
+    pub language: Option<String>,
+}
+
+/// A tokenization diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Diagnostic {
+    pub code: String,
+    pub severity: String,
+    pub message: String,
+    pub rule: Option<String>,
+    pub offset: Option<usize>,
+    pub end_offset: Option<usize>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub end_line: Option<usize>,
+    pub end_column: Option<usize>,
+}
+
+impl Diagnostic {
+    fn new(code: &str, severity: &str, message: String, offset: Option<usize>) -> Self {
+        Self {
+            code: code.to_string(),
+            severity: severity.to_string(),
+            message,
+            offset,
+            ..Self::default()
+        }
+    }
+}
+
+/// The result of tokenizing one input string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenStream {
+    pub language: String,
+    pub entry: String,
+    pub tokens: Vec<Token>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Errors returned by generated code. Constructs outside the accepted subset
+/// (and runtime recovery) are reported explicitly rather than approximated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    Unsupported { construct: String, detail: String },
+}
+
+impl Error {
+    fn unsupported(construct: &str, detail: impl Into<String>) -> Self {
+        Self::Unsupported {
+            construct: construct.to_string(),
+            detail: detail.into(),
+        }
+    }
+
+    fn is_parse_recovery(&self) -> bool {
+        matches!(self, Self::Unsupported { construct, .. } if construct == "parse-recovery")
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported { construct, detail } => {
+                write!(f, "unsupported construct {construct:?}: {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl TokenStream {
+    /// Canonical JSON encoding matching `semalume-rs`'s
+    /// `TokenStream::canonical_json` (sorted object keys, no whitespace).
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        out.push_str("{\"diagnostics\":[");
+        for (index, diagnostic) in self.diagnostics.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            write_diagnostic_json(diagnostic, &mut out);
+        }
+        out.push_str("],\"entry\":");
+        write_json_string(&self.entry, &mut out);
+        out.push_str(",\"language\":");
+        write_json_string(&self.language, &mut out);
+        out.push_str(",\"tokens\":[");
+        for (index, token) in self.tokens.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            write_token_json(token, &mut out);
+        }
+        out.push_str("]}");
+        out
+    }
+}
+
+fn write_json_string(text: &str, out: &mut String) {
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if (other as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", other as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+}
+
+fn write_string_array(items: &[String], out: &mut String) {
+    out.push('[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        write_json_string(item, out);
+    }
+    out.push(']');
+}
+
+fn write_token_json(token: &Token, out: &mut String) {
+    out.push_str("{\"column\":");
+    out.push_str(&token.column.to_string());
+    if let Some(language) = &token.language {
+        out.push_str(",\"language\":");
+        write_json_string(language, out);
+    }
+    out.push_str(",\"length\":");
+    out.push_str(&token.length.to_string());
+    out.push_str(",\"line\":");
+    out.push_str(&token.line.to_string());
+    out.push_str(",\"modifiers\":");
+    write_string_array(&token.modifiers, out);
+    out.push_str(",\"offset\":");
+    out.push_str(&token.offset.to_string());
+    out.push_str(",\"role\":");
+    write_json_string(&token.role, out);
+    out.push('}');
+}
+
+fn write_diagnostic_json(diagnostic: &Diagnostic, out: &mut String) {
+    out.push_str("{\"code\":");
+    write_json_string(&diagnostic.code, out);
+    if let Some(value) = diagnostic.column {
+        out.push_str(",\"column\":");
+        out.push_str(&value.to_string());
+    }
+    if let Some(value) = diagnostic.end_offset {
+        out.push_str(",\"end\":");
+        out.push_str(&value.to_string());
+    }
+    if let Some(value) = diagnostic.end_column {
+        out.push_str(",\"endColumn\":");
+        out.push_str(&value.to_string());
+    }
+    if let Some(value) = diagnostic.end_line {
+        out.push_str(",\"endLine\":");
+        out.push_str(&value.to_string());
+    }
+    if let Some(value) = diagnostic.end_offset {
+        out.push_str(",\"endOffset\":");
+        out.push_str(&value.to_string());
+    }
+    if let Some(value) = diagnostic.line {
+        out.push_str(",\"line\":");
+        out.push_str(&value.to_string());
+    }
+    out.push_str(",\"message\":");
+    write_json_string(&diagnostic.message, out);
+    if let Some(value) = diagnostic.offset {
+        out.push_str(",\"offset\":");
+        out.push_str(&value.to_string());
+    }
+    if let Some(rule) = &diagnostic.rule {
+        out.push_str(",\"rule\":");
+        write_json_string(rule, out);
+    }
+    out.push_str(",\"severity\":");
+    write_json_string(&diagnostic.severity, out);
+    if let Some(value) = diagnostic.offset {
+        out.push_str(",\"start\":");
+        out.push_str(&value.to_string());
+    }
+    out.push('}');
+}
+
+// ---------------------------------------------------------------------------
+// PARG parser (strict PEG semantics of parsanol's portable parser)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RepetitionTag {
+    Repetition,
+    Maybe,
+}
+
+#[derive(Clone, Copy)]
+enum Atom {
+    Str(&'static str),
+    StrIgnoreCase(&'static str),
+    CharClass(&'static [(u32, u32)]),
+    Sequence(&'static [usize]),
+    Alternative(&'static [usize]),
+    Repetition {
+        atom: usize,
+        min: usize,
+        max: Option<usize>,
+        tag: RepetitionTag,
+    },
+    Named {
+        name: &'static str,
+        atom: usize,
+    },
+    Entity {
+        atom: usize,
+    },
+    Lookahead {
+        atom: usize,
+        positive: bool,
+    },
+}
+
+/// Interned hash key: parsanol compares hash keys by string-pool index while
+/// rendering them by text. Equal text may legitimately have distinct ids (its
+/// `store_hash` does not populate the intern lookup), and the shape transform
+/// observes that distinction.
+#[derive(Clone, Debug)]
+struct Key {
+    id: usize,
+    text: String,
+}
+
+#[derive(Clone, Debug)]
+enum Node {
+    Nil,
+    InputRef { offset: usize, length: usize },
+    Str(String),
+    Array { items: Vec<Node> },
+    Hash(Vec<(Key, Node)>),
+}
+
+/// Minimal model of parsanol's `AstArena` string pool for key identity.
+#[derive(Default)]
+struct Interner {
+    next_id: usize,
+    input_offsets: Vec<usize>,
+    interned: std::collections::HashMap<String, usize>,
+}
+
+impl Interner {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn allocate(&mut self, input_offset: usize) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.input_offsets.push(input_offset);
+        id
+    }
+
+    fn find(&self, text: &str) -> Option<usize> {
+        self.interned.get(text).copied()
+    }
+
+    /// `string_pool` entry inserted by `store_hash`: not added to the intern
+    /// lookup map.
+    fn store_hash_key(&mut self, text: &str) -> Key {
+        let id = match self.find(text) {
+            Some(id) => id,
+            None => self.allocate(0),
+        };
+        Key {
+            id,
+            text: text.to_string(),
+        }
+    }
+
+    fn intern_string_index(&mut self, text: &str) -> usize {
+        if let Some(id) = self.find(text) {
+            return id;
+        }
+        let id = self.allocate(0);
+        self.interned.insert(text.to_string(), id);
+        id
+    }
+
+    fn intern_string(&mut self, text: &str) -> Node {
+        self.intern_string_index(text);
+        Node::Str(text.to_string())
+    }
+
+    fn intern_string_with_offset(&mut self, text: &str, offset: usize) -> Node {
+        if let Some(id) = self.find(text) {
+            if self.input_offsets[id] == offset {
+                return Node::InputRef {
+                    offset,
+                    length: text.len(),
+                };
+            }
+        }
+        let id = self.allocate(offset);
+        self.interned.insert(text.to_string(), id);
+        Node::InputRef {
+            offset,
+            length: text.len(),
+        }
+    }
+}
+
+const MAX_RECURSION_DEPTH: usize = 1000;
+
+struct Parser<'a> {
+    input: &'a str,
+    atoms: &'static [Atom],
+    memo: std::collections::HashMap<(usize, usize, bool), Option<(usize, Node)>>,
+    depth: usize,
+    interner: Interner,
+}
+
+impl<'a> Parser<'a> {
+    fn new(input: &'a str, atoms: &'static [Atom]) -> Self {
+        Self {
+            input,
+            atoms,
+            memo: std::collections::HashMap::new(),
+            depth: 0,
+            interner: Interner::new(),
+        }
+    }
+
+    fn parse(&mut self, root: usize) -> Result<Option<Node>, Error> {
+        match self.match_atom(root, 0, true)? {
+            Some((end, node)) if end == self.input.len() => Ok(Some(node)),
+            _ => Ok(None),
+        }
+    }
+
+    fn match_atom(
+        &mut self,
+        atom_id: usize,
+        pos: usize,
+        consume_all: bool,
+    ) -> Result<Option<(usize, Node)>, Error> {
+        let key = (atom_id, pos, consume_all);
+        if let Some(cached) = self.memo.get(&key) {
+            return Ok(cached.clone());
+        }
+        let result = self.match_atom_uncached(atom_id, pos, consume_all)?;
+        self.memo.insert(key, result.clone());
+        Ok(result)
+    }
+
+    fn match_atom_uncached(
+        &mut self,
+        atom_id: usize,
+        pos: usize,
+        consume_all: bool,
+    ) -> Result<Option<(usize, Node)>, Error> {
+        let atom = *self.atoms.get(atom_id).ok_or_else(|| {
+            Error::unsupported(
+                "atom-index",
+                format!("atom index {atom_id} is out of range"),
+            )
+        })?;
+        match atom {
+            Atom::Str(pattern) => Ok(self.match_str(pattern, pos)),
+            Atom::StrIgnoreCase(pattern) => Ok(self.match_str_ignore_case(pattern, pos)),
+            Atom::CharClass(ranges) => Ok(self.match_char_class(ranges, pos)),
+            Atom::Sequence(atoms) => {
+                let mut current = pos;
+                let mut items = Vec::with_capacity(atoms.len() + 1);
+                for (index, &child) in atoms.iter().enumerate() {
+                    let last = index + 1 == atoms.len();
+                    match self.match_atom(child, current, consume_all && last)? {
+                        Some((end, node)) => {
+                            items.push(node);
+                            current = end;
+                        }
+                        None => return Ok(None),
+                    }
+                }
+                self.interner.intern_string_index(":sequence");
+                let mut tagged = Vec::with_capacity(items.len() + 1);
+                tagged.push(Node::Str(":sequence".to_string()));
+                tagged.extend(items);
+                Ok(Some((current, Node::Array { items: tagged })))
+            }
+            Atom::Alternative(atoms) => {
+                for &child in atoms {
+                    if let Some(result) = self.match_atom(child, pos, consume_all)? {
+                        return Ok(Some(result));
+                    }
+                }
+                Ok(None)
+            }
+            Atom::Repetition {
+                atom,
+                min,
+                max,
+                tag,
+            } => self.match_repetition(atom, min, max, tag, pos, consume_all),
+            Atom::Named { name, atom } => match self.match_atom(atom, pos, consume_all)? {
+                Some((end, value)) => {
+                    let key = self.interner.store_hash_key(name);
+                    Ok(Some((end, Node::Hash(vec![(key, value)]))))
+                }
+                None => Ok(None),
+            },
+            Atom::Entity { atom } => {
+                self.depth += 1;
+                if self.depth > MAX_RECURSION_DEPTH {
+                    self.depth -= 1;
+                    return Err(Error::unsupported(
+                        "recursion-limit",
+                        format!("parser recursion limit {MAX_RECURSION_DEPTH} exceeded"),
+                    ));
+                }
+                let result = self.match_atom(atom, pos, consume_all);
+                self.depth -= 1;
+                result
+            }
+            Atom::Lookahead { atom, positive } => {
+                let inner = self.match_atom(atom, pos, consume_all)?;
+                if inner.is_some() == positive {
+                    Ok(Some((pos, Node::Nil)))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    fn match_str(&self, pattern: &str, pos: usize) -> Option<(usize, Node)> {
+        let bytes = self.input.as_bytes();
+        let end = pos.checked_add(pattern.len())?;
+        if end > bytes.len() || &bytes[pos..end] != pattern.as_bytes() {
+            return None;
+        }
+        Some((
+            end,
+            Node::InputRef {
+                offset: pos,
+                length: pattern.len(),
+            },
+        ))
+    }
+
+    fn match_str_ignore_case(&self, pattern: &str, pos: usize) -> Option<(usize, Node)> {
+        let bytes = self.input.as_bytes();
+        let pattern_bytes = pattern.as_bytes();
+        let end = pos.checked_add(pattern_bytes.len())?;
+        if end > bytes.len() {
+            return None;
+        }
+        let slice = &bytes[pos..end];
+        if slice
+            .iter()
+            .zip(pattern_bytes.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+        {
+            Some((
+                end,
+                Node::InputRef {
+                    offset: pos,
+                    length: pattern_bytes.len(),
+                },
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn match_char_class(&self, ranges: &[(u32, u32)], pos: usize) -> Option<(usize, Node)> {
+        let rest = self.input.get(pos..)?;
+        let character = rest.chars().next()?;
+        let code = character as u32;
+        let matched = ranges
+            .iter()
+            .any(|&(start, end)| start <= code && code <= end);
+        if !matched {
+            return None;
+        }
+        let length = character.len_utf8();
+        Some((
+            pos + length,
+            Node::InputRef {
+                offset: pos,
+                length,
+            },
+        ))
+    }
+
+    fn match_repetition(
+        &mut self,
+        atom: usize,
+        min: usize,
+        max: Option<usize>,
+        tag: RepetitionTag,
+        pos: usize,
+        consume_all: bool,
+    ) -> Result<Option<(usize, Node)>, Error> {
+        let mut current = pos;
+        let mut count = 0usize;
+        let mut items: Vec<Node> = Vec::new();
+        match max {
+            Some(max_count) => {
+                while count < max_count {
+                    match self.match_atom(atom, current, false)? {
+                        Some((end, node)) => {
+                            let progressed = end != current;
+                            items.push(node);
+                            current = end;
+                            count += 1;
+                            if !progressed {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+            None => {
+                while let Some((end, node)) = self.match_atom(atom, current, false)? {
+                    let progressed = end != current;
+                    items.push(node);
+                    current = end;
+                    count += 1;
+                    if !progressed {
+                        break;
+                    }
+                }
+            }
+        }
+        if count < min {
+            return Ok(None);
+        }
+        if consume_all && current != self.input.len() {
+            return Ok(None);
+        }
+        if tag == RepetitionTag::Maybe && items.len() == 1 {
+            let value = items.pop().expect("one item");
+            return Ok(Some((current, value)));
+        }
+        let tag_name = match tag {
+            RepetitionTag::Repetition => ":repetition",
+            RepetitionTag::Maybe => ":maybe",
+        };
+        self.interner.intern_string_index(tag_name);
+        let mut tagged = Vec::with_capacity(items.len() + 1);
+        tagged.push(Node::Str(tag_name.to_string()));
+        tagged.extend(items);
+        Ok(Some((current, Node::Array { items: tagged })))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parslet-compatible tree transformation (ported from parsanol's
+// portable::parslet_transform; byte-compatible shape leaf extraction)
+// ---------------------------------------------------------------------------
+
+fn is_tag_node(node: &Node, input: &str) -> bool {
+    match node {
+        Node::Str(text) => text.starts_with(':'),
+        Node::InputRef { offset, length } => input
+            .get(*offset..*offset + *length)
+            .is_some_and(|text| text.starts_with(':')),
+        _ => false,
+    }
+}
+
+fn tag_text(node: &Node, input: &str) -> String {
+    match node {
+        Node::Str(text) => text.clone(),
+        Node::InputRef { offset, length } => input
+            .get(*offset..*offset + *length)
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
+fn is_tagged_with(node: &Node, tag: &str, input: &str) -> bool {
+    match node {
+        Node::Array { items } if !items.is_empty() => {
+            is_tag_node(&items[0], input) && tag_text(&items[0], input) == tag
+        }
+        _ => false,
+    }
+}
+
+fn is_empty_string_node(node: &Node) -> bool {
+    match node {
+        Node::InputRef { length, .. } => *length == 0,
+        Node::Str(text) => text.is_empty(),
+        _ => false,
+    }
+}
+
+fn array_items_of(node: &Node) -> Option<&[Node]> {
+    match node {
+        Node::Array { items } => Some(items),
+        _ => None,
+    }
+}
+
+fn is_hash_with_key(node: &Node, key: &str) -> bool {
+    match node {
+        Node::Hash(pairs) => pairs.len() == 1 && pairs[0].0.text == key,
+        _ => false,
+    }
+}
+
+fn all_items_hash_with_key(items: &[Node], key: &str) -> bool {
+    !items.is_empty() && items.iter().all(|item| is_hash_with_key(item, key))
+}
+
+fn get_single_key(node: &Node) -> Option<usize> {
+    match node {
+        Node::Hash(pairs) if pairs.len() == 1 => Some(pairs[0].0.id),
+        _ => None,
+    }
+}
+
+fn raw_value_is_absent_maybe(value: &Node, input: &str) -> bool {
+    is_tagged_with(value, ":maybe", input)
+        && array_items_of(value)
+            .is_some_and(|items| items.iter().all(|item| is_tag_node(item, input)))
+}
+
+fn wrap_with_key(key: &str, value: Node, interner: &mut Interner) -> Node {
+    let key = interner.store_hash_key(key);
+    Node::Hash(vec![(key, value)])
+}
+
+fn store_array_node(items: &[Node]) -> Node {
+    Node::Array {
+        items: items.to_vec(),
+    }
+}
+
+fn to_parslet_compatible(node: &Node, input: &str, interner: &mut Interner) -> Node {
+    to_parslet_compatible_in(node, input, false, interner)
+}
+
+fn to_parslet_compatible_in(
+    node: &Node,
+    input: &str,
+    named: bool,
+    interner: &mut Interner,
+) -> Node {
+    match node {
+        Node::Array { items } => {
+            let (tag_kind, content): (Option<String>, &[Node]) = match items.split_first() {
+                Some((first, rest)) if is_tag_node(first, input) => {
+                    (Some(tag_text(first, input)), rest)
+                }
+                _ => (None, items.as_slice()),
+            };
+            match tag_kind.as_deref() {
+                Some(":maybe") => {
+                    if content.is_empty() {
+                        return interner.intern_string("");
+                    }
+                    return to_parslet_compatible_in(&content[0], input, false, interner);
+                }
+                Some(":repetition") => {
+                    if content.is_empty() {
+                        if named {
+                            return store_array_node(&[]);
+                        }
+                        return interner.intern_string("");
+                    }
+                    let transformed_items: Vec<Node> = content
+                        .iter()
+                        .map(|item| to_parslet_compatible_in(item, input, false, interner))
+                        .collect();
+                    return flatten_repetition(&transformed_items, input, interner);
+                }
+                Some(tag) if tag != ":repetition" && tag != ":maybe" && content.is_empty() => {
+                    return interner.intern_string("");
+                }
+                _ => {}
+            }
+            let transformed_items: Vec<Node> = content
+                .iter()
+                .map(|item| to_parslet_compatible_in(item, input, false, interner))
+                .collect();
+            flatten_sequence(&transformed_items, input, interner)
+        }
+        Node::Hash(pairs) => {
+            let text_pairs: Vec<(String, Node)> = pairs
+                .iter()
+                .map(|(key, value)| (key.text.clone(), value.clone()))
+                .collect();
+            if text_pairs.len() == 1 {
+                transform_single_key_hash(&text_pairs[0].0, &text_pairs[0].1, input, interner)
+            } else {
+                transform_multi_key_hash(&text_pairs, input, interner)
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn flatten_repetition(items: &[Node], input: &str, interner: &mut Interner) -> Node {
+    let mut flat: Vec<Node> = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Node::Array { items: nested } => flat.extend(nested.iter().cloned()),
+            other => flat.push(other.clone()),
+        }
+    }
+    if flat.is_empty() {
+        return store_array_node(&[]);
+    }
+    if flat.iter().any(|item| matches!(item, Node::Hash(_))) {
+        let hashes: Vec<Node> = flat
+            .into_iter()
+            .filter(|item| matches!(item, Node::Hash(_)))
+            .collect();
+        return store_array_node(&hashes);
+    }
+    let mut string_parts: Vec<String> = Vec::with_capacity(flat.len());
+    let mut first_input_offset: Option<usize> = None;
+    let mut next_expected: Option<usize> = None;
+    let mut contiguous = true;
+    for item in &flat {
+        match item {
+            Node::InputRef { offset, length } => {
+                if first_input_offset.is_none() {
+                    first_input_offset = Some(*offset);
+                }
+                if next_expected.is_some_and(|expected| expected != *offset) {
+                    contiguous = false;
+                }
+                next_expected = Some(offset + length);
+                if let Some(text) = input.get(*offset..*offset + *length) {
+                    string_parts.push(text.to_string());
+                }
+            }
+            Node::Str(text) => {
+                if !text.starts_with(':') {
+                    if !text.is_empty() {
+                        contiguous = false;
+                    }
+                    string_parts.push(text.clone());
+                }
+            }
+            _ => return store_array_node(&flat),
+        }
+    }
+    join_string_parts(&string_parts, first_input_offset, contiguous, interner)
+}
+
+fn join_string_parts(
+    string_parts: &[String],
+    first_input_offset: Option<usize>,
+    contiguous: bool,
+    interner: &mut Interner,
+) -> Node {
+    if string_parts.len() == 1 {
+        if let Some(offset) = first_input_offset {
+            return interner.intern_string_with_offset(&string_parts[0], offset);
+        }
+        return interner.intern_string(&string_parts[0]);
+    }
+    let joined: String = string_parts.concat();
+    match (contiguous, first_input_offset) {
+        (true, Some(offset)) => interner.intern_string_with_offset(&joined, offset),
+        _ => interner.intern_string(&joined),
+    }
+}
+
+fn transform_single_key_hash(
+    key: &str,
+    value: &Node,
+    input: &str,
+    interner: &mut Interner,
+) -> Node {
+    if raw_value_is_absent_maybe(value, input) {
+        return wrap_with_key(key, Node::Nil, interner);
+    }
+    let transformed = to_parslet_compatible_in(value, input, true, interner);
+    let is_tagged_repetition = is_tagged_with(value, ":repetition", input);
+    let is_raw_array_repetition = array_items_of(value)
+        .map(|items| {
+            let content: Vec<Node> = items
+                .iter()
+                .filter(|item| !is_tag_node(item, input))
+                .cloned()
+                .collect();
+            all_items_hash_with_key(&content, key)
+        })
+        .unwrap_or(false);
+    let is_empty_repetition = matches!(value, Node::Array { items } if items.is_empty());
+    let is_transformed_repetition = array_items_of(&transformed)
+        .map(|items| all_items_hash_with_key(items, key))
+        .unwrap_or(false);
+    let is_repetition = is_tagged_repetition
+        || is_raw_array_repetition
+        || is_transformed_repetition
+        || is_empty_repetition;
+    if is_repetition {
+        transform_repetition_value(key, transformed, interner)
+    } else if matches!(transformed, Node::Array { .. }) {
+        transform_array_value(key, transformed, interner)
+    } else {
+        wrap_with_key(key, transformed, interner)
+    }
+}
+
+fn transform_repetition_value(key: &str, transformed: Node, interner: &mut Interner) -> Node {
+    let result = match &transformed {
+        Node::Array { items } => {
+            if items.is_empty() {
+                store_array_node(&[])
+            } else if items.iter().all(|item| matches!(item, Node::Hash(_))) {
+                transformed.clone()
+            } else {
+                let rewrapped: Vec<Node> = items
+                    .iter()
+                    .map(|item| wrap_with_key(key, item.clone(), interner))
+                    .collect();
+                store_array_node(&rewrapped)
+            }
+        }
+        other if is_empty_string_node(other) => store_array_node(&[]),
+        other => other.clone(),
+    };
+    wrap_with_key(key, result, interner)
+}
+
+fn transform_array_value(key: &str, transformed: Node, interner: &mut Interner) -> Node {
+    let value = match &transformed {
+        Node::Array { items } if items.is_empty() => interner.intern_string(""),
+        _ => transformed.clone(),
+    };
+    wrap_with_key(key, value, interner)
+}
+
+fn transform_multi_key_hash(
+    pairs: &[(String, Node)],
+    input: &str,
+    interner: &mut Interner,
+) -> Node {
+    let transformed_owned: Vec<(String, Node)> = pairs
+        .iter()
+        .map(|(key, value)| {
+            let transformed_value = if raw_value_is_absent_maybe(value, input) {
+                Node::Nil
+            } else {
+                to_parslet_compatible_in(value, input, true, interner)
+            };
+            (key.clone(), transformed_value)
+        })
+        .collect();
+    let pairs: Vec<(Key, Node)> = transformed_owned
+        .into_iter()
+        .map(|(key, value)| (interner.store_hash_key(&key), value))
+        .collect();
+    Node::Hash(pairs)
+}
+
+fn count_keys_in_item(item: &Node, counts: &mut std::collections::HashMap<usize, usize>) {
+    match item {
+        Node::Hash(pairs) => {
+            for (key, _) in pairs {
+                *counts.entry(key.id).or_insert(0) += 1;
+            }
+        }
+        Node::Array { items } => {
+            for nested in items {
+                count_keys_in_item(nested, counts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn flatten_sequence(items: &[Node], input: &str, interner: &mut Interner) -> Node {
+    if items.is_empty() {
+        return store_array_node(&[]);
+    }
+    if items
+        .iter()
+        .any(|item| matches!(item, Node::Array { .. } | Node::Nil))
+    {
+        return fold_sequence_ruby(items, input, interner);
+    }
+    if items.len() == 1 {
+        if matches!(items[0], Node::Hash(_)) {
+            return store_array_node(items);
+        }
+        return items[0].clone();
+    }
+
+    let mut key_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for item in items {
+        count_keys_in_item(item, &mut key_counts);
+    }
+    let has_repetition = key_counts.values().any(|&count| count > 1);
+    if has_repetition {
+        let mut flat_items: Vec<Node> = Vec::new();
+        for item in items {
+            match item {
+                Node::Array { items: nested } => flat_items.extend(nested.iter().cloned()),
+                other => flat_items.push(other.clone()),
+            }
+        }
+        return store_array_node(&flat_items);
+    }
+
+    let mut merged_hash: Vec<(Key, Node)> = Vec::new();
+    let mut string_parts: Vec<String> = Vec::new();
+    let mut first_input_offset: Option<usize> = None;
+    let mut next_expected: Option<usize> = None;
+    let mut contiguous = true;
+    let mut hash_count = 0usize;
+    let mut total_items = 0usize;
+
+    for item in items {
+        match item {
+            Node::Hash(pairs) => {
+                for (key, value) in pairs {
+                    if let Some(position) = merged_hash
+                        .iter()
+                        .position(|(existing, _)| existing.id == key.id)
+                    {
+                        merged_hash[position] = (key.clone(), value.clone());
+                    } else {
+                        merged_hash.push((key.clone(), value.clone()));
+                    }
+                }
+                hash_count += 1;
+                total_items += 1;
+            }
+            Node::InputRef { offset, length } => {
+                if first_input_offset.is_none() {
+                    first_input_offset = Some(*offset);
+                }
+                if next_expected.is_some_and(|expected| expected != *offset) {
+                    contiguous = false;
+                }
+                next_expected = Some(offset + length);
+                if let Some(text) = input.get(*offset..*offset + *length) {
+                    string_parts.push(text.to_string());
+                }
+                total_items += 1;
+            }
+            Node::Str(text) => {
+                if !text.starts_with(':') {
+                    string_parts.push(text.clone());
+                }
+                total_items += 1;
+            }
+            Node::Array { .. } => {}
+            Node::Nil => {}
+        }
+    }
+
+    if hash_count == total_items && hash_count > 1 {
+        if let Some(first_key) = get_single_key(&items[0]) {
+            let all_same_key = items
+                .iter()
+                .all(|item| get_single_key(item) == Some(first_key));
+            if all_same_key {
+                return store_array_node(items);
+            }
+        }
+    }
+
+    if !merged_hash.is_empty() {
+        return Node::Hash(merged_hash);
+    }
+
+    if !string_parts.is_empty() {
+        return join_string_parts(&string_parts, first_input_offset, contiguous, interner);
+    }
+
+    if total_items == 0 {
+        return store_array_node(&[]);
+    }
+
+    if items.len() == 1 {
+        items[0].clone()
+    } else {
+        store_array_node(items)
+    }
+}
+
+fn fold_sequence_ruby(items: &[Node], input: &str, interner: &mut Interner) -> Node {
+    let mut acc: Option<Node> = None;
+    for item in items {
+        if matches!(item, Node::Nil) {
+            continue;
+        }
+        if matches!(item, Node::Array { items } if items.is_empty()) {
+            continue;
+        }
+        acc = Some(match acc {
+            None => item.clone(),
+            Some(left) => merge_fold_ruby(left, item.clone(), input, interner),
+        });
+    }
+    match acc {
+        Some(node) => node,
+        None => interner.intern_string(""),
+    }
+}
+
+fn is_stringlike(node: &Node) -> bool {
+    match node {
+        Node::InputRef { .. } => true,
+        Node::Str(text) => !text.starts_with(':'),
+        _ => false,
+    }
+}
+
+fn stringlike_text(node: &Node, input: &str) -> (String, Option<usize>) {
+    match node {
+        Node::InputRef { offset, length } => {
+            let text = input
+                .get(*offset..*offset + *length)
+                .unwrap_or("")
+                .to_string();
+            (text, Some(*offset))
+        }
+        Node::Str(text) => (text.clone(), None),
+        _ => (String::new(), None),
+    }
+}
+
+fn merge_hash_pairs(left: &[(Key, Node)], right: &[(Key, Node)]) -> Vec<(Key, Node)> {
+    let mut merged: Vec<(Key, Node)> = left.to_vec();
+    for (key, value) in right {
+        if let Some(position) = merged
+            .iter()
+            .position(|(existing, _)| existing.id == key.id)
+        {
+            merged[position] = (key.clone(), value.clone());
+        } else {
+            merged.push((key.clone(), value.clone()));
+        }
+    }
+    merged
+}
+
+fn merge_fold_ruby(left: Node, right: Node, input: &str, interner: &mut Interner) -> Node {
+    match (&left, &right) {
+        (Node::Hash(left_pairs), Node::Hash(right_pairs)) => {
+            Node::Hash(merge_hash_pairs(left_pairs, right_pairs))
+        }
+        (Node::Array { items: left_items }, Node::Array { items: right_items }) => {
+            let mut out = left_items.clone();
+            out.extend(right_items.iter().cloned());
+            Node::Array { items: out }
+        }
+        (Node::Hash(_), Node::Array { items: right_items }) => {
+            let mut out = vec![left.clone()];
+            out.extend(right_items.iter().cloned());
+            Node::Array { items: out }
+        }
+        (Node::Array { items: left_items }, Node::Hash(_)) => {
+            let mut out = left_items.clone();
+            out.push(right.clone());
+            Node::Array { items: out }
+        }
+        (Node::Hash(_) | Node::Array { .. }, other) if is_stringlike(other) => left.clone(),
+        (other, Node::Hash(_) | Node::Array { .. }) if is_stringlike(other) => right,
+        (left_node, right_node) if is_stringlike(left_node) && is_stringlike(right_node) => {
+            let left_has_offset = matches!(left_node, Node::InputRef { .. });
+            let right_has_offset = matches!(right_node, Node::InputRef { .. });
+            match (left_has_offset, right_has_offset) {
+                (true, true) => {
+                    let (left_text, left_offset) = stringlike_text(left_node, input);
+                    let (right_text, _) = stringlike_text(right_node, input);
+                    let joined = format!("{left_text}{right_text}");
+                    let contiguous = match (left_node, right_node) {
+                        (
+                            Node::InputRef { offset, length },
+                            Node::InputRef {
+                                offset: right_offset,
+                                ..
+                            },
+                        ) => offset + length == *right_offset,
+                        _ => false,
+                    };
+                    if contiguous {
+                        interner.intern_string_with_offset(&joined, left_offset.unwrap_or(0))
+                    } else {
+                        interner.intern_string(&joined)
+                    }
+                }
+                (true, false) => left.clone(),
+                (false, true) => right,
+                (false, false) => {
+                    let (left_text, _) = stringlike_text(left_node, input);
+                    let (right_text, _) = stringlike_text(right_node, input);
+                    interner.intern_string(&format!("{left_text}{right_text}"))
+                }
+            }
+        }
+        (Node::Hash(_) | Node::Array { .. }, _) => left.clone(),
+        (_, Node::Hash(_) | Node::Array { .. }) => right,
+        _ => right,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Leaf extraction and tokenization
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct Leaf {
+    offset: usize,
+    length: usize,
+    path: String,
+    capture: String,
+}
+
+fn collect_leaves(node: &Node, input: &str, path: &mut Vec<String>, out: &mut Vec<Leaf>) {
+    match node {
+        Node::InputRef { offset, length } => {
+            let value_len = input.get(*offset..*offset + *length).map_or(0, str::len);
+            let capture = path.last().cloned().unwrap_or_default();
+            out.push(Leaf {
+                offset: *offset,
+                length: value_len,
+                path: path.join("."),
+                capture,
+            });
+        }
+        Node::Array { items } => {
+            for item in items {
+                collect_leaves(item, input, path, out);
+            }
+        }
+        Node::Hash(pairs) => {
+            let mut map: std::collections::BTreeMap<&str, &Node> =
+                std::collections::BTreeMap::new();
+            for (key, value) in pairs {
+                map.insert(key.text.as_str(), value);
+            }
+            for (key, value) in map {
+                path.push(key.to_string());
+                collect_leaves(value, input, path, out);
+                path.pop();
+            }
+        }
+        Node::Nil | Node::Str(_) => {}
+    }
+}
+
+#[derive(Debug, Clone)]
+struct WorkToken {
+    offset: usize,
+    length: usize,
+    role: String,
+    modifiers: Vec<String>,
+    language: Option<String>,
+}
+
+struct LineIndex {
+    starts: Vec<usize>,
+    len: usize,
+}
+
+impl LineIndex {
+    fn new(text: &str) -> Self {
+        let mut starts = vec![0usize];
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                starts.push(index + 1);
+            }
+        }
+        Self {
+            starts,
+            len: text.len(),
+        }
+    }
+
+    fn position_of(&self, text: &str, offset: usize) -> (usize, usize) {
+        let mut clamped = offset.min(self.len);
+        while clamped > 0 && !text.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        let line = match self.starts.binary_search(&clamped) {
+            Ok(index) => index,
+            Err(index) => index.saturating_sub(1),
+        };
+        let start = self.starts[line];
+        let character = text.get(start..clamped).unwrap_or("").chars().count();
+        (line, character)
+    }
+}
+
+fn resolve_overlaps(
+    leaves: &mut [Leaf],
+    input: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+    base_offset: usize,
+) -> Vec<Leaf> {
+    leaves.sort_by(|a, b| {
+        (a.offset, a.length, &a.path, &a.capture).cmp(&(b.offset, b.length, &b.path, &b.capture))
+    });
+    let mut deduped: Vec<Leaf> = Vec::new();
+    for leaf in leaves.iter().cloned() {
+        if leaf.length == 0 {
+            continue;
+        }
+        if leaf.offset + leaf.length > input.len() {
+            diagnostics.push(Diagnostic::new(
+                "invalid-span",
+                "warning",
+                "parser produced a span outside the input".to_string(),
+                Some(leaf.offset + base_offset),
+            ));
+            continue;
+        }
+        let duplicate = deduped
+            .iter()
+            .any(|existing| existing.offset == leaf.offset && existing.length == leaf.length);
+        if !duplicate {
+            deduped.push(leaf);
+        }
+    }
+    let mut by_length = deduped.clone();
+    by_length.sort_by(|a, b| (a.length, a.offset, &a.path).cmp(&(b.length, b.offset, &b.path)));
+    let mut accepted: Vec<Leaf> = Vec::new();
+    let mut intervals: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for leaf in by_length {
+        let start = leaf.offset;
+        let end = leaf.offset + leaf.length;
+        let overlaps = {
+            let overlaps_prev = intervals
+                .range(..=start)
+                .next_back()
+                .map(|(_, prev_end)| *prev_end > start)
+                .unwrap_or(false);
+            let overlaps_next = intervals
+                .range(start..)
+                .next()
+                .map(|(next_start, _)| *next_start < end)
+                .unwrap_or(false);
+            overlaps_prev || overlaps_next
+        };
+        if overlaps {
+            continue;
+        }
+        intervals.insert(start, end);
+        accepted.push(leaf);
+    }
+    accepted.sort_by(|a, b| (a.offset, a.length).cmp(&(b.offset, b.length)));
+    accepted
+}
+
+fn push_gap(
+    out: &mut Vec<WorkToken>,
+    start: usize,
+    end: usize,
+    input: &str,
+    parsed_ok: bool,
+    defaults: &DefaultsSpec,
+    base_offset: usize,
+) {
+    if end <= start {
+        return;
+    }
+    let Some(text) = input.get(start..end) else {
+        return;
+    };
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    let mut run_start = 0usize;
+    let mut run_whitespace: Option<bool> = None;
+    for (index, character) in text.char_indices() {
+        let whitespace = character.is_whitespace();
+        match run_whitespace {
+            None => run_whitespace = Some(whitespace),
+            Some(current) if current != whitespace => {
+                runs.push((run_start, index, current));
+                run_start = index;
+                run_whitespace = Some(whitespace);
+            }
+            _ => {}
+        }
+    }
+    runs.push((run_start, text.len(), run_whitespace.unwrap_or(false)));
+
+    let recovered_modifiers: Vec<&'static str> = {
+        let mut modifiers = defaults.modifiers.to_vec();
+        if !modifiers.contains(&"recovered") {
+            modifiers.push("recovered");
+            modifiers.sort_unstable();
+        }
+        modifiers
+    };
+
+    for (run_start, run_end, whitespace) in runs {
+        if run_end <= run_start {
+            continue;
+        }
+        let (role, modifiers): (&'static str, Vec<String>) = if whitespace {
+            (
+                defaults.whitespace_role,
+                defaults
+                    .modifiers
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            )
+        } else if parsed_ok {
+            (
+                defaults.unparsed_role,
+                defaults
+                    .modifiers
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            )
+        } else {
+            (
+                defaults.invalid_role,
+                recovered_modifiers
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            )
+        };
+        out.push(WorkToken {
+            offset: start + run_start + base_offset,
+            length: run_end - run_start,
+            role: role.to_string(),
+            modifiers,
+            language: None,
+        });
+    }
+}
+
+fn resolve_and_order(
+    mut work: Vec<WorkToken>,
+    input: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<WorkToken> {
+    let _ = input;
+    work.sort_by(|a, b| (a.offset, a.length, &a.role).cmp(&(b.offset, b.length, &b.role)));
+    let mut cursor = 0usize;
+    let mut ordered = Vec::with_capacity(work.len());
+    for token in work {
+        if token.offset < cursor {
+            diagnostics.push(Diagnostic::new(
+                "overlapping-token",
+                "warning",
+                "overlapping token dropped".to_string(),
+                Some(token.offset),
+            ));
+            continue;
+        }
+        if token.offset > cursor {
+            continue;
+        }
+        cursor = token.offset + token.length;
+        ordered.push(token);
+    }
+    ordered
+}
+
+fn delegate(
+    embed: &EmbedSpec,
+    token: &WorkToken,
+    region_input: &str,
+    base_offset: usize,
+    depth: usize,
+    stack: &mut Vec<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Option<Vec<WorkToken>>, Error> {
+    let next_depth = depth + 1;
+    if next_depth > embed.max_depth || stack.iter().any(|value| value == embed.language) {
+        diagnostics.push(Diagnostic::new(
+            "embedded-depth-limit",
+            "warning",
+            format!(
+                "embedded language {} not entered: depth/cycle limit reached",
+                embed.language
+            ),
+            Some(token.offset),
+        ));
+        return Ok(None);
+    }
+    if language(embed.language).is_none() {
+        diagnostics.push(Diagnostic::new(
+            "embedded-language-missing",
+            "warning",
+            format!("embedded language {} is not loaded", embed.language),
+            Some(token.offset),
+        ));
+        return Ok(None);
+    }
+    let relative_start = token.offset - base_offset;
+    let relative_end = relative_start + token.length;
+    let Some(slice) = region_input.get(relative_start..relative_end) else {
+        return Ok(None);
+    };
+    stack.push(embed.language.to_string());
+    let nested = tokenize_region_by_id(
+        embed.language,
+        embed.entry,
+        slice,
+        token.offset,
+        next_depth,
+        stack,
+        diagnostics,
+    );
+    stack.pop();
+    match nested {
+        Ok(mut tokens) => {
+            for nested_token in &mut tokens {
+                nested_token.language = Some(embed.language.to_string());
+            }
+            Ok(Some(tokens))
+        }
+        Err(error) if error.is_parse_recovery() => Err(error),
+        Err(error) => {
+            diagnostics.push(Diagnostic::new(
+                "embedded-parse-failed",
+                "warning",
+                error.to_string(),
+                Some(token.offset),
+            ));
+            Ok(None)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tokenize_region(
+    spec: &'static LanguageSpec,
+    entry: &EntrySpec,
+    input: &str,
+    base_offset: usize,
+    depth: usize,
+    stack: &mut Vec<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Vec<WorkToken>, Error> {
+    let mut parser = Parser::new(input, entry.atoms);
+    let raw = parser.parse(entry.root)?;
+    let mut interner = parser.interner;
+    let Some(raw) = raw else {
+        return Err(Error::unsupported(
+            "parse-recovery",
+            format!(
+                "strict parse failed for {}/{}; parser recovery is outside the generated subset",
+                spec.id, entry.name
+            ),
+        ));
+    };
+    let transformed = to_parslet_compatible(&raw, input, &mut interner);
+    let mut leaves = Vec::new();
+    let mut path = Vec::new();
+    collect_leaves(&transformed, input, &mut path, &mut leaves);
+    let accepted = resolve_overlaps(&mut leaves, input, diagnostics, base_offset);
+
+    let mut work: Vec<WorkToken> = Vec::new();
+    let mut covered_until = 0usize;
+    let defaults = &spec.defaults;
+    for leaf in accepted {
+        if leaf.offset > covered_until {
+            push_gap(
+                &mut work,
+                covered_until,
+                leaf.offset,
+                input,
+                true,
+                defaults,
+                base_offset,
+            );
+        }
+        let (role, binding_modifiers) = (spec.bind)(&leaf.path, &leaf.capture);
+        let token = WorkToken {
+            offset: leaf.offset + base_offset,
+            length: leaf.length,
+            role: role.to_string(),
+            modifiers: binding_modifiers
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            language: None,
+        };
+        if let Some(embed) = (spec.embed)(&leaf.path, &leaf.capture) {
+            if let Some(replacement) =
+                delegate(embed, &token, input, base_offset, depth, stack, diagnostics)?
+            {
+                work.extend(replacement);
+                covered_until = leaf.offset + leaf.length;
+                continue;
+            }
+        }
+        work.push(token);
+        covered_until = leaf.offset + leaf.length;
+    }
+    if covered_until < input.len() {
+        push_gap(
+            &mut work,
+            covered_until,
+            input.len(),
+            input,
+            true,
+            defaults,
+            base_offset,
+        );
+    }
+    Ok(work)
+}
+
+fn tokenize_region_by_id(
+    language_id: &str,
+    entry: &str,
+    input: &str,
+    base_offset: usize,
+    depth: usize,
+    stack: &mut Vec<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Vec<WorkToken>, Error> {
+    let spec = language(language_id).ok_or_else(|| {
+        Error::unsupported(
+            "unknown-language",
+            format!("unknown language: {language_id}"),
+        )
+    })?;
+    let entry_spec = spec
+        .entries
+        .iter()
+        .find(|candidate| candidate.name == entry)
+        .ok_or_else(|| Error::unsupported("unknown-entry", format!("unknown entry: {entry}")))?;
+    tokenize_region(
+        spec,
+        entry_spec,
+        input,
+        base_offset,
+        depth,
+        stack,
+        diagnostics,
+    )
+}
+
+/// Tokenizes `input` with the generated main language and its default entry.
+pub fn tokenize(input: &str) -> Result<TokenStream, Error> {
+    tokenize_with_entry(None, input)
+}
+
+/// Tokenizes `input` with the generated main language, optionally overriding
+/// the entry point (matching `Lexicon::tokenize`).
+pub fn tokenize_with_entry(entry: Option<&str>, input: &str) -> Result<TokenStream, Error> {
+    tokenize_language(LANGUAGE, entry, input)
+}
+
+/// Tokenizes `input` with any language linked into this generated module
+/// (the main language or an embedded language).
+pub fn tokenize_language(
+    language_id: &str,
+    entry: Option<&str>,
+    input: &str,
+) -> Result<TokenStream, Error> {
+    let spec = language(language_id).ok_or_else(|| {
+        Error::unsupported(
+            "unknown-language",
+            format!("unknown language: {language_id}"),
+        )
+    })?;
+    let entry_name = entry.unwrap_or(spec.default_entry);
+    let entry_spec = spec
+        .entries
+        .iter()
+        .find(|candidate| candidate.name == entry_name)
+        .ok_or_else(|| {
+            Error::unsupported("unknown-entry", format!("unknown entry: {entry_name}"))
+        })?;
+    let mut diagnostics = Vec::new();
+    let mut stack = vec![language_id.to_string()];
+    let work = tokenize_region(spec, entry_spec, input, 0, 0, &mut stack, &mut diagnostics)?;
+    let ordered = resolve_and_order(work, input, &mut diagnostics);
+    let index = LineIndex::new(input);
+    let mut tokens = Vec::with_capacity(ordered.len());
+    for raw in ordered {
+        let position = index.position_of(input, raw.offset);
+        tokens.push(Token {
+            offset: raw.offset,
+            length: raw.length,
+            line: position.0 + 1,
+            column: position.1 + 1,
+            role: raw.role,
+            modifiers: raw.modifiers,
+            language: raw.language,
+        });
+    }
+    for diagnostic in &mut diagnostics {
+        if let Some(offset) = diagnostic.offset {
+            let position = index.position_of(input, offset);
+            diagnostic.line = Some(position.0 + 1);
+            diagnostic.column = Some(position.1 + 1);
+        }
+    }
+    Ok(TokenStream {
+        language: language_id.to_string(),
+        entry: entry_name.to_string(),
+        tokens,
+        diagnostics,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Generated language tables and dispatch
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbedKind {
+    Path,
+    Rule,
+}
+
+#[derive(Clone, Copy)]
+struct EmbedSpec {
+    selector: &'static str,
+    kind: EmbedKind,
+    language: &'static str,
+    entry: &'static str,
+    max_depth: usize,
+}
+
+#[derive(Clone, Copy)]
+struct EntrySpec {
+    name: &'static str,
+    root: usize,
+    atoms: &'static [Atom],
+}
+
+#[derive(Clone, Copy)]
+struct DefaultsSpec {
+    role: &'static str,
+    whitespace_role: &'static str,
+    unparsed_role: &'static str,
+    invalid_role: &'static str,
+    modifiers: &'static [&'static str],
+}
+
+type BindFn = fn(&str, &str) -> (&'static str, &'static [&'static str]);
+type EmbedFn = fn(&str, &str) -> Option<&'static EmbedSpec>;
+
+struct LanguageSpec {
+    id: &'static str,
+    entries: &'static [EntrySpec],
+    default_entry: &'static str,
+    defaults: DefaultsSpec,
+    bind: BindFn,
+    embed: EmbedFn,
+}
+
+// __SEMALUME_CODEGEN_LANGUAGE_DATA__

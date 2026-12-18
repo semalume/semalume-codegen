@@ -1,0 +1,71 @@
+{
+  "bindings": [
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "comment",
+      "selector": "uc_comment"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "number",
+      "selector": "uc_number"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "punctuation",
+      "selector": "uc_punct"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "string",
+      "selector": "uc_string"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "uc_text"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "whitespace",
+      "selector": "uc_ws"
+    }
+  ],
+  "checksum": "sha256:debd2a9864279a9646efad3da9e6370860906685355773d3040071299ba3b9bd",
+  "compiler": {
+    "name": "semalume-ruby",
+    "version": "0.1.4"
+  },
+  "defaults": {
+    "invalid_role": "invalid",
+    "modifiers": [],
+    "role": "text",
+    "unparsed_role": "unparsed",
+    "whitespace_role": "whitespace"
+  },
+  "diagnostics": [],
+  "embedded": [],
+  "grammar": {
+    "checked_entries": [
+      "main"
+    ],
+    "checksum": "sha256:e33db099d44a022d5d0b7962d031908ff049581588d5a19b9da5a9e7e9f4b7a3",
+    "entry": "main",
+    "file": "unixconfig.parg",
+    "source_hash": "sha256:ba70daccb70adbd2cbe161ff1d43babd029e4ced1af160daac2dafb22dd6debd"
+  },
+  "kind": "semalume.semantics",
+  "language": "unixconfig",
+  "schema_version": "1.0.0",
+  "source": {
+    "file": "unixconfig.smls",
+    "hash": "sha256:7506c920cf244a6c3430052be32754c5f93f749e44a4f068a1b59eed57932735"
+  },
+  "vocabulary_version": "1.0.0"
+}
