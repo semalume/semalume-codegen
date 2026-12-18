@@ -1,0 +1,18 @@
+[package]
+name = "semalume-codegen-differential"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+semalume-codegen = { path = ".." }
+
+[dev-dependencies]
+semalume = { path = "../../semalume-rs" }
+serde_json = "1"
+
+[[bench]]
+name = "tokenize"
+harness = false

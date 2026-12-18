@@ -1,0 +1,341 @@
+{
+  "language": "diff",
+  "cases": [
+    {
+      "name": "unified_diff",
+      "input": "--- a.txt\n+++ b.txt\n@@ -1 +1 @@\n-old\n+new\n context\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 10,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "markup.deleted"
+            },
+            {
+              "column": 1,
+              "length": 10,
+              "line": 2,
+              "modifiers": [],
+              "offset": 10,
+              "role": "markup.inserted"
+            },
+            {
+              "column": 1,
+              "length": 11,
+              "line": 3,
+              "modifiers": [],
+              "offset": 20,
+              "role": "punctuation"
+            },
+            {
+              "column": 12,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 31,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 5,
+              "line": 4,
+              "modifiers": [],
+              "offset": 32,
+              "role": "markup.deleted"
+            },
+            {
+              "column": 1,
+              "length": 5,
+              "line": 5,
+              "modifiers": [],
+              "offset": 37,
+              "role": "markup.inserted"
+            },
+            {
+              "column": 1,
+              "length": 9,
+              "line": 6,
+              "modifiers": [],
+              "offset": 42,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "blank_line",
+      "input": "\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "crlf_line",
+      "input": "\r\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "bare_word",
+      "input": "abc",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "deleted_no_newline",
+      "input": "---x\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 5,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "markup.deleted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "single_minus",
+      "input": "-x",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "markup.deleted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "single_plus",
+      "input": "+y",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "markup.inserted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "hunk_only",
+      "input": "@@ h\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "punctuation"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "context_no_newline",
+      "input": "context no nl",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 13,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "multi_lines",
+      "input": "x\ny",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 2,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty_markers",
+      "input": "---\n+++\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "markup.deleted"
+            },
+            {
+              "column": 1,
+              "length": 4,
+              "line": 2,
+              "modifiers": [],
+              "offset": 4,
+              "role": "markup.inserted"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "no_newline_marker",
+      "input": "\\ No newline\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "diff",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 13,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

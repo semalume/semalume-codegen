@@ -1,0 +1,65 @@
+{
+  "bindings": [
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "blank_line"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "context_line"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "markup.deleted",
+      "selector": "deleted_line"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "punctuation",
+      "selector": "hunk_header"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "markup.inserted",
+      "selector": "inserted_line"
+    }
+  ],
+  "checksum": "sha256:0083a84dcb472dba24aba2523f8bbe570f7727f3b9f15d491a80e7104231334b",
+  "compiler": {
+    "name": "semalume-ruby",
+    "version": "0.1.0"
+  },
+  "defaults": {
+    "invalid_role": "invalid",
+    "modifiers": [],
+    "role": "text",
+    "unparsed_role": "unparsed",
+    "whitespace_role": "whitespace"
+  },
+  "diagnostics": [],
+  "embedded": [],
+  "grammar": {
+    "checked_entries": [
+      "main"
+    ],
+    "checksum": "sha256:18433b000c82b355b40092ecf766e7e15baf0ed3d7d50e4b2e9f79e3a432203e",
+    "entry": "main",
+    "file": "diff.parg",
+    "source_hash": "sha256:f388729c67c99642a91518e74ae0c59861d53af7fea09443546abbb64a98a765"
+  },
+  "kind": "semalume.semantics",
+  "language": "diff",
+  "schema_version": "1.0.0",
+  "source": {
+    "file": "diff.smls",
+    "hash": "sha256:9146b376c317840077d9a08288637124af27a05d67af723e2af46ce67075ba72"
+  },
+  "vocabulary_version": "1.0.0"
+}

@@ -1,0 +1,122 @@
+{
+  "bindings": [
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "punctuation",
+      "selector": "colon"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "entity.name.attribute",
+      "selector": "header_name"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "string",
+      "selector": "header_value"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "line_end"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "entity.name.function",
+      "selector": "method"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "keyword",
+      "selector": "protocol"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "operator",
+      "selector": "slash"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "space1"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "space2"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "text",
+      "selector": "space3"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "entity.name.namespace",
+      "selector": "target"
+    },
+    {
+      "kind": "rule",
+      "modifiers": [],
+      "role": "number",
+      "selector": "version"
+    }
+  ],
+  "checksum": "sha256:a6a85a4660b7584270397357acfd576f8385039a38df267ee1e42ad02a1df8ef",
+  "compiler": {
+    "name": "semalume-ruby",
+    "version": "0.1.0"
+  },
+  "defaults": {
+    "invalid_role": "invalid",
+    "modifiers": [],
+    "role": "text",
+    "unparsed_role": "unparsed",
+    "whitespace_role": "whitespace"
+  },
+  "diagnostics": [],
+  "embedded": [
+    {
+      "entry": "main",
+      "language": "json",
+      "max_depth": 4,
+      "selector": "body_json",
+      "selector_kind": "rule"
+    },
+    {
+      "entry": "main",
+      "language": "plaintext",
+      "max_depth": 4,
+      "selector": "body_plain",
+      "selector_kind": "rule"
+    }
+  ],
+  "grammar": {
+    "checked_entries": [
+      "main"
+    ],
+    "checksum": "sha256:2bf0b5e01ee1b71a915efcb7a7f77fb93080c18efb86d5808bd9763dc8511d17",
+    "entry": "main",
+    "file": "http.parg",
+    "source_hash": "sha256:ef2eb8fc361b26b6a970773dbfe06e07635c924d29d3040b8c6be0a624c5f984"
+  },
+  "kind": "semalume.semantics",
+  "language": "http",
+  "schema_version": "1.0.0",
+  "source": {
+    "file": "http.smls",
+    "hash": "sha256:ed1cbffd9d103fa0cdfcf5a71a6ac122e8f586fff3d9106289287efc28cf1056"
+  },
+  "vocabulary_version": "1.0.0"
+}

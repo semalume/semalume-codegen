@@ -1,0 +1,1703 @@
+{
+  "language": "http",
+  "cases": [
+    {
+      "name": "get_plain_body",
+      "input": "GET / HTTP/1.1\r\nHost: example.com\r\n\r\nbody",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 3,
+              "role": "text"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "text"
+            },
+            {
+              "column": 7,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 6,
+              "role": "keyword"
+            },
+            {
+              "column": 11,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 10,
+              "role": "operator"
+            },
+            {
+              "column": 12,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 11,
+              "role": "number"
+            },
+            {
+              "column": 15,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 14,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 4,
+              "line": 2,
+              "modifiers": [],
+              "offset": 16,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 20,
+              "role": "punctuation"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 21,
+              "role": "text"
+            },
+            {
+              "column": 7,
+              "length": 11,
+              "line": 2,
+              "modifiers": [],
+              "offset": 22,
+              "role": "string"
+            },
+            {
+              "column": 18,
+              "length": 2,
+              "line": 2,
+              "modifiers": [],
+              "offset": 33,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 2,
+              "line": 3,
+              "modifiers": [],
+              "offset": 35,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "plaintext",
+              "length": 4,
+              "line": 4,
+              "modifiers": [],
+              "offset": 37,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "post_json_body",
+      "input": "POST /api HTTP/1.1\nContent-Type: application/json\n\n{\"a\": 1}\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "text"
+            },
+            {
+              "column": 6,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 10,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 9,
+              "role": "text"
+            },
+            {
+              "column": 11,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 10,
+              "role": "keyword"
+            },
+            {
+              "column": 15,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 14,
+              "role": "operator"
+            },
+            {
+              "column": 16,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 15,
+              "role": "number"
+            },
+            {
+              "column": 19,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 18,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 12,
+              "line": 2,
+              "modifiers": [],
+              "offset": 19,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 31,
+              "role": "punctuation"
+            },
+            {
+              "column": 14,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 32,
+              "role": "text"
+            },
+            {
+              "column": 15,
+              "length": 16,
+              "line": 2,
+              "modifiers": [],
+              "offset": 33,
+              "role": "string"
+            },
+            {
+              "column": 31,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 49,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 50,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "json",
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 51,
+              "role": "punctuation"
+            },
+            {
+              "column": 2,
+              "language": "json",
+              "length": 3,
+              "line": 4,
+              "modifiers": [],
+              "offset": 52,
+              "role": "entity.name.label"
+            },
+            {
+              "column": 5,
+              "language": "json",
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 55,
+              "role": "punctuation"
+            },
+            {
+              "column": 6,
+              "language": "json",
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 56,
+              "role": "whitespace"
+            },
+            {
+              "column": 7,
+              "language": "json",
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 57,
+              "role": "number.integer"
+            },
+            {
+              "column": 8,
+              "language": "json",
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 58,
+              "role": "punctuation"
+            },
+            {
+              "column": 9,
+              "language": "json",
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 59,
+              "role": "whitespace"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "case_insensitive_json_ct",
+      "input": "GET /x HTTP/1.1\ncontent-type: APPLICATION/JSON; charset=utf-8\nX-Y: z\n\n[1, true]\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 3,
+              "role": "text"
+            },
+            {
+              "column": 5,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 7,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 6,
+              "role": "text"
+            },
+            {
+              "column": 8,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 7,
+              "role": "keyword"
+            },
+            {
+              "column": 12,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 11,
+              "role": "operator"
+            },
+            {
+              "column": 13,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 12,
+              "role": "number"
+            },
+            {
+              "column": 16,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 15,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 12,
+              "line": 2,
+              "modifiers": [],
+              "offset": 16,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 28,
+              "role": "punctuation"
+            },
+            {
+              "column": 14,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 29,
+              "role": "text"
+            },
+            {
+              "column": 15,
+              "length": 31,
+              "line": 2,
+              "modifiers": [],
+              "offset": 30,
+              "role": "string"
+            },
+            {
+              "column": 46,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 61,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 3,
+              "line": 3,
+              "modifiers": [],
+              "offset": 62,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 65,
+              "role": "punctuation"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 66,
+              "role": "text"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 67,
+              "role": "string"
+            },
+            {
+              "column": 7,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 68,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 69,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "json",
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 70,
+              "role": "punctuation"
+            },
+            {
+              "column": 2,
+              "language": "json",
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 71,
+              "role": "number.integer"
+            },
+            {
+              "column": 3,
+              "language": "json",
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 72,
+              "role": "punctuation"
+            },
+            {
+              "column": 4,
+              "language": "json",
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 73,
+              "role": "whitespace"
+            },
+            {
+              "column": 5,
+              "language": "json",
+              "length": 4,
+              "line": 5,
+              "modifiers": [],
+              "offset": 74,
+              "role": "keyword.constant"
+            },
+            {
+              "column": 9,
+              "language": "json",
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 78,
+              "role": "punctuation"
+            },
+            {
+              "column": 10,
+              "language": "json",
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 79,
+              "role": "whitespace"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "non_json_content_type",
+      "input": "POST / HTTP/1.1\nContent-Type: text/plain\n\nhello\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "text"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 7,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 6,
+              "role": "text"
+            },
+            {
+              "column": 8,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 7,
+              "role": "keyword"
+            },
+            {
+              "column": 12,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 11,
+              "role": "operator"
+            },
+            {
+              "column": 13,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 12,
+              "role": "number"
+            },
+            {
+              "column": 16,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 15,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 12,
+              "line": 2,
+              "modifiers": [],
+              "offset": 16,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 28,
+              "role": "punctuation"
+            },
+            {
+              "column": 14,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 29,
+              "role": "text"
+            },
+            {
+              "column": 15,
+              "length": 10,
+              "line": 2,
+              "modifiers": [],
+              "offset": 30,
+              "role": "string"
+            },
+            {
+              "column": 25,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 40,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 41,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "plaintext",
+              "length": 6,
+              "line": 4,
+              "modifiers": [],
+              "offset": 42,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "plain_fallback_no_ct",
+      "input": "GET / HTTP/1.1\n\nno ct",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 3,
+              "role": "text"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "text"
+            },
+            {
+              "column": 7,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 6,
+              "role": "keyword"
+            },
+            {
+              "column": 11,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 10,
+              "role": "operator"
+            },
+            {
+              "column": 12,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 11,
+              "role": "number"
+            },
+            {
+              "column": 15,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 14,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 15,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "plaintext",
+              "length": 5,
+              "line": 3,
+              "modifiers": [],
+              "offset": 16,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty_plain_body",
+      "input": "HEAD /x HTTP/1.1\nHost: h\n\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "text"
+            },
+            {
+              "column": 6,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 8,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 7,
+              "role": "text"
+            },
+            {
+              "column": 9,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 8,
+              "role": "keyword"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 12,
+              "role": "operator"
+            },
+            {
+              "column": 14,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 13,
+              "role": "number"
+            },
+            {
+              "column": 17,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 16,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 4,
+              "line": 2,
+              "modifiers": [],
+              "offset": 17,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 21,
+              "role": "punctuation"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 22,
+              "role": "text"
+            },
+            {
+              "column": 7,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 23,
+              "role": "string"
+            },
+            {
+              "column": 8,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 24,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 25,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty_json_body",
+      "input": "GET / HTTP/1.1\nContent-Type: application/json\n\n",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 3,
+              "role": "text"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 6,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "text"
+            },
+            {
+              "column": 7,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 6,
+              "role": "keyword"
+            },
+            {
+              "column": 11,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 10,
+              "role": "operator"
+            },
+            {
+              "column": 12,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 11,
+              "role": "number"
+            },
+            {
+              "column": 15,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 14,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 12,
+              "line": 2,
+              "modifiers": [],
+              "offset": 15,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 27,
+              "role": "punctuation"
+            },
+            {
+              "column": 14,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 28,
+              "role": "text"
+            },
+            {
+              "column": 15,
+              "length": 16,
+              "line": 2,
+              "modifiers": [],
+              "offset": 29,
+              "role": "string"
+            },
+            {
+              "column": 31,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 45,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 46,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "capture_names_in_header_and_body",
+      "input": "GET /a HTTP/1.1\nmethod: line_end\n\nline_end body_plain method",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 3,
+              "role": "text"
+            },
+            {
+              "column": 5,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 7,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 6,
+              "role": "text"
+            },
+            {
+              "column": 8,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 7,
+              "role": "keyword"
+            },
+            {
+              "column": 12,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 11,
+              "role": "operator"
+            },
+            {
+              "column": 13,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 12,
+              "role": "number"
+            },
+            {
+              "column": 16,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 15,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 6,
+              "line": 2,
+              "modifiers": [],
+              "offset": 16,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 7,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 22,
+              "role": "punctuation"
+            },
+            {
+              "column": 8,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 23,
+              "role": "text"
+            },
+            {
+              "column": 9,
+              "length": 8,
+              "line": 2,
+              "modifiers": [],
+              "offset": 24,
+              "role": "string"
+            },
+            {
+              "column": 17,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 32,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 33,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "plaintext",
+              "length": 26,
+              "line": 4,
+              "modifiers": [],
+              "offset": 34,
+              "role": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "json_with_capture_names",
+      "input": "POST /x HTTP/1.1\nContent-Type: application/json; charset=utf-8\nA: b\nB: c\n\n{\"method\": \"line_end\", \"x\": [1, 2]}",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 4,
+              "role": "text"
+            },
+            {
+              "column": 6,
+              "length": 2,
+              "line": 1,
+              "modifiers": [],
+              "offset": 5,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 8,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 7,
+              "role": "text"
+            },
+            {
+              "column": 9,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 8,
+              "role": "keyword"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 12,
+              "role": "operator"
+            },
+            {
+              "column": 14,
+              "length": 3,
+              "line": 1,
+              "modifiers": [],
+              "offset": 13,
+              "role": "number"
+            },
+            {
+              "column": 17,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 16,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 12,
+              "line": 2,
+              "modifiers": [],
+              "offset": 17,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 29,
+              "role": "punctuation"
+            },
+            {
+              "column": 14,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 30,
+              "role": "text"
+            },
+            {
+              "column": 15,
+              "length": 31,
+              "line": 2,
+              "modifiers": [],
+              "offset": 31,
+              "role": "string"
+            },
+            {
+              "column": 46,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 62,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 63,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 2,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 64,
+              "role": "punctuation"
+            },
+            {
+              "column": 3,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 65,
+              "role": "text"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 66,
+              "role": "string"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 67,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 68,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 2,
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 69,
+              "role": "punctuation"
+            },
+            {
+              "column": 3,
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 70,
+              "role": "text"
+            },
+            {
+              "column": 4,
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 71,
+              "role": "string"
+            },
+            {
+              "column": 5,
+              "length": 1,
+              "line": 4,
+              "modifiers": [],
+              "offset": 72,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 5,
+              "modifiers": [],
+              "offset": 73,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 74,
+              "role": "punctuation"
+            },
+            {
+              "column": 2,
+              "language": "json",
+              "length": 8,
+              "line": 6,
+              "modifiers": [],
+              "offset": 75,
+              "role": "entity.name.label"
+            },
+            {
+              "column": 10,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 83,
+              "role": "punctuation"
+            },
+            {
+              "column": 11,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 84,
+              "role": "whitespace"
+            },
+            {
+              "column": 12,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 85,
+              "role": "string.quoted.double"
+            },
+            {
+              "column": 13,
+              "language": "json",
+              "length": 8,
+              "line": 6,
+              "modifiers": [],
+              "offset": 86,
+              "role": "string.quoted.double"
+            },
+            {
+              "column": 21,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 94,
+              "role": "string.quoted.double"
+            },
+            {
+              "column": 22,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 95,
+              "role": "punctuation"
+            },
+            {
+              "column": 23,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 96,
+              "role": "whitespace"
+            },
+            {
+              "column": 24,
+              "language": "json",
+              "length": 3,
+              "line": 6,
+              "modifiers": [],
+              "offset": 97,
+              "role": "entity.name.label"
+            },
+            {
+              "column": 27,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 100,
+              "role": "punctuation"
+            },
+            {
+              "column": 28,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 101,
+              "role": "whitespace"
+            },
+            {
+              "column": 29,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 102,
+              "role": "punctuation"
+            },
+            {
+              "column": 30,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 103,
+              "role": "number.integer"
+            },
+            {
+              "column": 31,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 104,
+              "role": "punctuation"
+            },
+            {
+              "column": 32,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 105,
+              "role": "whitespace"
+            },
+            {
+              "column": 33,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 106,
+              "role": "number.integer"
+            },
+            {
+              "column": 34,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 107,
+              "role": "punctuation"
+            },
+            {
+              "column": 35,
+              "language": "json",
+              "length": 1,
+              "line": 6,
+              "modifiers": [],
+              "offset": 108,
+              "role": "punctuation"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty_body_json_null",
+      "input": "OPTIONS * HTTP/2\nContent-Type: application/json\n\nnull",
+      "expect": {
+        "ok": true,
+        "stream": {
+          "diagnostics": [],
+          "entry": "main",
+          "language": "http",
+          "tokens": [
+            {
+              "column": 1,
+              "length": 7,
+              "line": 1,
+              "modifiers": [],
+              "offset": 0,
+              "role": "entity.name.function"
+            },
+            {
+              "column": 8,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 7,
+              "role": "text"
+            },
+            {
+              "column": 9,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 8,
+              "role": "entity.name.namespace"
+            },
+            {
+              "column": 10,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 9,
+              "role": "text"
+            },
+            {
+              "column": 11,
+              "length": 4,
+              "line": 1,
+              "modifiers": [],
+              "offset": 10,
+              "role": "keyword"
+            },
+            {
+              "column": 15,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 14,
+              "role": "operator"
+            },
+            {
+              "column": 16,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 15,
+              "role": "number"
+            },
+            {
+              "column": 17,
+              "length": 1,
+              "line": 1,
+              "modifiers": [],
+              "offset": 16,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 12,
+              "line": 2,
+              "modifiers": [],
+              "offset": 17,
+              "role": "entity.name.attribute"
+            },
+            {
+              "column": 13,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 29,
+              "role": "punctuation"
+            },
+            {
+              "column": 14,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 30,
+              "role": "text"
+            },
+            {
+              "column": 15,
+              "length": 16,
+              "line": 2,
+              "modifiers": [],
+              "offset": 31,
+              "role": "string"
+            },
+            {
+              "column": 31,
+              "length": 1,
+              "line": 2,
+              "modifiers": [],
+              "offset": 47,
+              "role": "whitespace"
+            },
+            {
+              "column": 1,
+              "length": 1,
+              "line": 3,
+              "modifiers": [],
+              "offset": 48,
+              "role": "text"
+            },
+            {
+              "column": 1,
+              "language": "json",
+              "length": 4,
+              "line": 4,
+              "modifiers": [],
+              "offset": 49,
+              "role": "keyword.constant"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "malformed_request_line",
+      "input": "GET /a b HTTP/1.1\n\n",
+      "expect": {
+        "ok": false,
+        "construct": "parse-recovery"
+      }
+    },
+    {
+      "name": "malformed_json_body",
+      "input": "POST /api HTTP/1.1\nContent-Type: application/json\n\n{\"a\": }",
+      "expect": {
+        "ok": false,
+        "construct": "parse-recovery"
+      }
+    }
+  ]
+}
