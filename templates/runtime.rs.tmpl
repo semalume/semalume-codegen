@@ -1279,7 +1279,7 @@ fn resolve_overlaps(
         intervals.insert(start, end);
         accepted.push(leaf);
     }
-    accepted.sort_by(|a, b| (a.offset, a.length).cmp(&(b.offset, b.length)));
+    accepted.sort_by_key(|a| (a.offset, a.length));
     accepted
 }
 
