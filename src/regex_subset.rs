@@ -1,202 +1,95 @@
 //! Compiler for the `Re` atom subset accepted by the generated runtime.
 //!
-//! The accepted PARG artifacts in the bootstrap subset use `Re` atoms for
-//! single-character Unicode classes (`[...]`, including ranges and `\x`/`\u`
-//! escapes) and for ASCII case-insensitive literals (`(?i:literal)`). Anything
-//! else is rejected with an explicit reason; the generator never guesses at
-//! regex semantics.
+//! The PARG artifacts emit `Re` atoms for fixed-width patterns: single
+//! character classes (`[...]`, including ranges, escapes and Unicode
+//! properties such as `\p{L}`) and fixed case-insensitive literals
+//! (`(?i:literal)`). Those patterns are decoded here with `regex-syntax` — the
+//! same HIR the `regex` crate runs at parse time — into fixed sequences of
+//! Unicode scalar classes. The generated runtime carries only the resulting
+//! ranges, so it needs no regex engine and no Unicode tables at runtime.
+//!
+//! Anything whose HIR is not a fixed sequence of character classes
+//! (repetition, alternation, anchors/look-around) is rejected with an explicit
+//! reason; the generator never guesses at regex semantics.
 
-/// A compiled `Re` atom.
+use regex_syntax::hir::{Class, Hir, HirKind};
+use regex_syntax::ParserBuilder;
+
+/// A compiled `Re` atom: either one character class or a fixed sequence of
+/// character classes (one Unicode scalar value matched per element).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompiledRe {
     /// A single Unicode scalar value class, encoded as sorted inclusive
     /// ranges of code points.
     CharClass(Vec<(u32, u32)>),
-    /// An ASCII literal matched with ASCII case folding.
-    AsciiIgnoreCase(String),
+    /// A fixed sequence of single-character classes. Empty sequences match
+    /// the empty string.
+    CharSeq(Vec<Vec<(u32, u32)>>),
+}
+
+impl CompiledRe {
+    /// The classes of the compiled pattern in match order. A single-class
+    /// pattern yields one entry.
+    pub fn units(&self) -> Vec<&[(u32, u32)]> {
+        match self {
+            CompiledRe::CharClass(ranges) => vec![ranges.as_slice()],
+            CompiledRe::CharSeq(units) => units.iter().map(Vec::as_slice).collect(),
+        }
+    }
 }
 
 pub fn compile_re(pattern: &str) -> Result<CompiledRe, String> {
-    if pattern.starts_with("(?i:") {
-        return compile_ascii_ignore_case(pattern).map(CompiledRe::AsciiIgnoreCase);
-    }
-    if pattern.starts_with('[') {
-        return parse_char_class(pattern).map(CompiledRe::CharClass);
-    }
-    Err(format!(
-        "regex pattern {pattern:?} is outside the generated subset (only single-character classes and (?i:...) ASCII literals are accepted)"
-    ))
-}
-
-fn compile_ascii_ignore_case(pattern: &str) -> Result<String, String> {
-    let inner = pattern
-        .strip_prefix("(?i:")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .ok_or_else(|| format!("malformed case-insensitive literal {pattern:?}"))?;
-    let chars: Vec<char> = inner.chars().collect();
-    let mut index = 0usize;
-    let mut out = String::new();
-    while index < chars.len() {
-        let character = chars[index];
-        index += 1;
-        if character == '\\' {
-            let value = parse_escape(&chars, &mut index, pattern)?;
-            let scalar = char::from_u32(value)
-                .ok_or_else(|| format!("invalid escape scalar in {pattern:?}"))?;
-            out.push(scalar);
-        } else {
-            if matches!(
-                character,
-                '(' | ')' | '[' | ']' | '{' | '}' | '.' | '*' | '+' | '?' | '^' | '$' | '|'
-            ) {
-                return Err(format!(
-                    "regex metacharacter {character:?} inside case-insensitive literal {pattern:?} is outside the generated subset"
-                ));
-            }
-            out.push(character);
-        }
-    }
-    if !out.is_ascii() {
-        return Err(format!(
-            "non-ASCII case-insensitive literal {pattern:?} is outside the generated subset"
-        ));
-    }
-    Ok(out)
-}
-
-fn parse_char_class(pattern: &str) -> Result<Vec<(u32, u32)>, String> {
-    let inner = pattern
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .ok_or_else(|| format!("malformed character class {pattern:?}"))?;
-    let chars: Vec<char> = inner.chars().collect();
-    let mut index = 0usize;
-    let mut negated = false;
-    if chars.first() == Some(&'^') {
-        negated = true;
-        index = 1;
-    }
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
-    while index < chars.len() {
-        let start = parse_class_item(&chars, &mut index, pattern)?;
-        let has_range = index + 1 < chars.len() && chars[index] == '-';
-        if has_range {
-            index += 1;
-            let end = parse_class_item(&chars, &mut index, pattern)?;
-            if end < start {
-                return Err(format!("reversed range in character class {pattern:?}"));
-            }
-            ranges.push((start, end));
-        } else {
-            ranges.push((start, start));
-        }
-    }
-    if ranges.is_empty() {
-        return Err(format!("empty character class {pattern:?}"));
-    }
-    let normalized = normalize_ranges(&ranges);
-    if negated {
-        Ok(complement_ranges(&normalized))
+    let mut parser = ParserBuilder::new().build();
+    let hir = parser.parse(pattern).map_err(|error| {
+        format!("regex pattern {pattern:?} is outside the generated subset: {error}")
+    })?;
+    let mut units: Vec<Vec<(u32, u32)>> = Vec::new();
+    collect_units(&hir, pattern, &mut units)?;
+    if units.len() == 1 {
+        Ok(CompiledRe::CharClass(units.pop().expect("one unit")))
     } else {
-        Ok(normalized)
+        Ok(CompiledRe::CharSeq(units))
     }
 }
 
-fn parse_class_item(chars: &[char], index: &mut usize, pattern: &str) -> Result<u32, String> {
-    let character = *chars
-        .get(*index)
-        .ok_or_else(|| format!("truncated character class {pattern:?}"))?;
-    *index += 1;
-    if character != '\\' {
-        return Ok(character as u32);
-    }
-    parse_escape(chars, index, pattern)
-}
-
-fn parse_escape(chars: &[char], index: &mut usize, pattern: &str) -> Result<u32, String> {
-    let escaped = *chars
-        .get(*index)
-        .ok_or_else(|| format!("dangling escape in {pattern:?}"))?;
-    *index += 1;
-    match escaped {
-        'x' => parse_hex_escape(chars, index, 2, pattern),
-        'u' => {
-            if chars.get(*index) == Some(&'{') {
-                *index += 1;
-                parse_braced_hex(chars, index, pattern)
-            } else {
-                parse_hex_escape(chars, index, 4, pattern)
+fn collect_units(hir: &Hir, pattern: &str, units: &mut Vec<Vec<(u32, u32)>>) -> Result<(), String> {
+    match hir.kind() {
+        HirKind::Empty => Ok(()),
+        HirKind::Literal(literal) => {
+            let text = std::str::from_utf8(&literal.0).map_err(|_| {
+                format!("regex pattern {pattern:?} has a non-UTF-8 literal outside the generated subset")
+            })?;
+            for character in text.chars() {
+                let code = character as u32;
+                units.push(vec![(code, code)]);
             }
+            Ok(())
         }
-        'n' => Ok(u32::from('\n')),
-        'r' => Ok(u32::from('\r')),
-        't' => Ok(u32::from('\t')),
-        'f' => Ok(u32::from('\u{0c}')),
-        'v' => Ok(u32::from('\u{0b}')),
-        'a' => Ok(0x07),
-        'e' => Ok(0x1b),
-        '0' => Ok(0),
-        'p' | 'P' | 'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'b' | 'B' | 'A' | 'z' | 'Z' => Err(
-            format!("regex escape \\{escaped} in {pattern:?} is outside the generated subset"),
-        ),
-        other => Ok(u32::from(other)),
-    }
-}
-
-fn parse_hex_escape(
-    chars: &[char],
-    index: &mut usize,
-    digits: usize,
-    pattern: &str,
-) -> Result<u32, String> {
-    if chars.get(*index) == Some(&'{') {
-        *index += 1;
-        return parse_braced_hex(chars, index, pattern);
-    }
-    let mut value = 0u32;
-    for _ in 0..digits {
-        let character = *chars
-            .get(*index)
-            .ok_or_else(|| format!("truncated hex escape in {pattern:?}"))?;
-        *index += 1;
-        let digit = character
-            .to_digit(16)
-            .ok_or_else(|| format!("invalid hex digit {character:?} in {pattern:?}"))?;
-        value = value
-            .checked_mul(16)
-            .and_then(|v| v.checked_add(digit))
-            .ok_or_else(|| format!("hex escape overflow in {pattern:?}"))?;
-    }
-    Ok(value)
-}
-
-fn parse_braced_hex(chars: &[char], index: &mut usize, pattern: &str) -> Result<u32, String> {
-    let mut value = 0u32;
-    let mut count = 0usize;
-    loop {
-        let character = *chars
-            .get(*index)
-            .ok_or_else(|| format!("unterminated braced hex escape in {pattern:?}"))?;
-        *index += 1;
-        if character == '}' {
-            break;
+        HirKind::Class(Class::Unicode(class)) => {
+            let ranges: Vec<(u32, u32)> = class
+                .iter()
+                .map(|range| (range.start() as u32, range.end() as u32))
+                .collect();
+            units.push(normalize_ranges(&ranges));
+            Ok(())
         }
-        let digit = character
-            .to_digit(16)
-            .ok_or_else(|| format!("invalid hex digit {character:?} in {pattern:?}"))?;
-        value = value
-            .checked_mul(16)
-            .and_then(|v| v.checked_add(digit))
-            .ok_or_else(|| format!("hex escape overflow in {pattern:?}"))?;
-        count += 1;
+        HirKind::Class(Class::Bytes(_)) => Err(format!(
+            "regex pattern {pattern:?} uses a byte class outside the generated subset"
+        )),
+        HirKind::Capture(capture) => collect_units(&capture.sub, pattern, units),
+        HirKind::Concat(items) => {
+            for item in items {
+                collect_units(item, pattern, units)?;
+            }
+            Ok(())
+        }
+        HirKind::Look(_) => Err(format!(
+            "regex pattern {pattern:?} uses an anchor or look-around outside the generated subset"
+        )),
+        HirKind::Repetition(_) | HirKind::Alternation(_) => Err(format!(
+            "regex pattern {pattern:?} is outside the generated subset (only single-character classes and fixed literals are accepted)"
+        )),
     }
-    if count == 0 {
-        return Err(format!("empty braced hex escape in {pattern:?}"));
-    }
-    if value > 0x10FFFF {
-        return Err(format!("code point out of range in {pattern:?}"));
-    }
-    Ok(value)
 }
 
 fn normalize_ranges(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
@@ -216,73 +109,134 @@ fn normalize_ranges(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
     merged
 }
 
-fn complement_ranges(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    let mut cursor = 0u32;
-    for &(start, end) in ranges {
-        if cursor < start {
-            out.push((cursor, start - 1));
-        }
-        cursor = end.saturating_add(1);
-    }
-    if cursor <= 0x10FFFF {
-        out.push((cursor, 0x10FFFF));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn class(pattern: &str) -> Vec<(u32, u32)> {
+        match compile_re(pattern).unwrap() {
+            CompiledRe::CharClass(ranges) => ranges,
+            other => panic!("expected a single class, got {other:?}"),
+        }
+    }
+
     #[test]
     fn parses_full_range_and_singletons() {
-        assert_eq!(
-            compile_re(r"[\x00-\u{10ffff}]").unwrap(),
-            CompiledRe::CharClass(vec![(0, 0x10FFFF)])
-        );
-        assert_eq!(
-            compile_re(r"[\.]").unwrap(),
-            CompiledRe::CharClass(vec![(b'.' as u32, b'.' as u32)])
-        );
-        assert_eq!(
-            compile_re(r"[\-]").unwrap(),
-            CompiledRe::CharClass(vec![(b'-' as u32, b'-' as u32)])
-        );
-        assert_eq!(
-            compile_re(r"[\x5d-\u{10ffff}]").unwrap(),
-            CompiledRe::CharClass(vec![(0x5d, 0x10FFFF)])
-        );
-        assert_eq!(
-            compile_re(r"[a-c]").unwrap(),
-            CompiledRe::CharClass(vec![(b'a' as u32, b'c' as u32)])
-        );
-        assert_eq!(
-            compile_re(r"[\\]").unwrap(),
-            CompiledRe::CharClass(vec![(b'\\' as u32, b'\\' as u32)])
-        );
+        assert_eq!(class(r"[\x00-\u{10ffff}]"), vec![(0, 0x10FFFF)]);
+        assert_eq!(class(r"[\.]"), vec![(b'.' as u32, b'.' as u32)]);
+        assert_eq!(class(r"[\-]"), vec![(b'-' as u32, b'-' as u32)]);
+        assert_eq!(class(r"[\x5d-\u{10ffff}]"), vec![(0x5d, 0x10FFFF)]);
+        assert_eq!(class(r"[a-c]"), vec![(b'a' as u32, b'c' as u32)]);
+        assert_eq!(class(r"[\\]"), vec![(b'\\' as u32, b'\\' as u32)]);
     }
 
     #[test]
     fn negated_class_complements() {
-        assert_eq!(
-            compile_re("[^a]").unwrap(),
-            CompiledRe::CharClass(vec![(0, 96), (98, 0x10FFFF)])
-        );
+        assert_eq!(class("[^a]"), vec![(0, 96), (98, 0x10FFFF)]);
     }
 
     #[test]
-    fn parses_ascii_case_insensitive_literal() {
-        assert_eq!(
-            compile_re(r"(?i:content\-type)").unwrap(),
-            CompiledRe::AsciiIgnoreCase("content-type".to_string())
-        );
+    fn decodes_unicode_property_classes() {
+        let ranges = class(r"[\p{L}]");
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= 'A' as u32 && 'A' as u32 <= end));
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= 'é' as u32 && 'é' as u32 <= end));
+        assert!(!ranges
+            .iter()
+            .any(|&(start, end)| start <= '0' as u32 && '0' as u32 <= end));
+        let digits = class(r"[\p{Nd}]");
+        assert!(digits
+            .iter()
+            .any(|&(start, end)| start <= '7' as u32 && '7' as u32 <= end));
+        assert!(!digits
+            .iter()
+            .any(|&(start, end)| start <= 'a' as u32 && 'a' as u32 <= end));
+    }
+
+    #[test]
+    fn decodes_shorthand_classes() {
+        assert!(class(r"\d")
+            .iter()
+            .any(|&(start, end)| start <= '5' as u32 && '5' as u32 <= end));
+        assert!(class(r"\w")
+            .iter()
+            .any(|&(start, end)| start <= '_' as u32 && '_' as u32 <= end));
+        assert!(class(r"\s")
+            .iter()
+            .any(|&(start, end)| start <= ' ' as u32 && ' ' as u32 <= end));
+    }
+
+    #[test]
+    fn parses_case_insensitive_literal_sequence() {
+        let compiled = compile_re(r"(?i:content\-type)").unwrap();
+        let units = compiled.units();
+        assert_eq!(units.len(), "content-type".len());
+        assert!(units[0]
+            .iter()
+            .any(|&(s, e)| s <= 'c' as u32 && 'c' as u32 <= e));
+        assert!(units[0]
+            .iter()
+            .any(|&(s, e)| s <= 'C' as u32 && 'C' as u32 <= e));
+        // The escaped hyphen is unaffected by case folding.
+        let hyphen = units[7];
+        assert_eq!(hyphen, &[(b'-' as u32, b'-' as u32)]);
+    }
+
+    #[test]
+    fn case_insensitive_unicode_expands_simple_folding() {
+        let compiled = compile_re("(?i:é)").unwrap();
+        let units = compiled.units();
+        assert_eq!(units.len(), 1);
+        assert!(units[0]
+            .iter()
+            .any(|&(s, e)| s <= 'é' as u32 && 'é' as u32 <= e));
+        assert!(units[0]
+            .iter()
+            .any(|&(s, e)| s <= 'É' as u32 && 'É' as u32 <= e));
+        let kelvin = compile_re("(?i:k)").unwrap();
+        let units = kelvin.units();
+        assert!(units[0]
+            .iter()
+            .any(|&(s, e)| s <= '\u{212A}' as u32 && '\u{212A}' as u32 <= e));
+    }
+
+    #[test]
+    fn decodes_parg_word_boundary_class() {
+        let ranges = class(r"[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]");
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= 'a' as u32 && 'a' as u32 <= end));
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= '9' as u32 && '9' as u32 <= end));
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= '_' as u32 && '_' as u32 <= end));
     }
 
     #[test]
     fn rejects_general_regex() {
         assert!(compile_re("[a-z]+").is_err());
-        assert!(compile_re(r"\d").is_err());
-        assert!(compile_re("(?i:é)").is_err());
+        assert!(compile_re("ab|cd").is_err());
+        assert!(compile_re("^a").is_err());
+        assert!(compile_re("a+").is_err());
+    }
+
+    #[test]
+    fn fixed_width_wildcard_is_a_class() {
+        // `.` is a fixed single-character class in the regex HIR; accepting
+        // it is exact (matches any character except `\n`).
+        let compiled = compile_re(".").unwrap();
+        let units = compiled.units();
+        assert_eq!(units.len(), 1);
+        assert!(units[0]
+            .iter()
+            .any(|&(s, e)| s <= 'a' as u32 && 'a' as u32 <= e));
+        assert!(!units[0]
+            .iter()
+            .any(|&(s, e)| s <= '\n' as u32 && '\n' as u32 <= e));
     }
 }

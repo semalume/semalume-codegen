@@ -225,8 +225,8 @@ enum RepetitionTag {
 #[derive(Clone, Copy)]
 enum Atom {
     Str(&'static str),
-    StrIgnoreCase(&'static str),
-    CharClass(&'static [(u32, u32)]),
+    CharClass(usize),
+    CharSeq(&'static [usize]),
     Sequence(&'static [usize]),
     Alternative(&'static [usize]),
     Repetition {
@@ -246,25 +246,169 @@ enum Atom {
         atom: usize,
         positive: bool,
     },
+    LookbehindLiteral {
+        count: usize,
+        pattern: &'static str,
+        positive: bool,
+    },
+    LookbehindRegex {
+        classes: &'static [usize],
+        positive: bool,
+    },
+    WordBoundary {
+        class: usize,
+        positive: bool,
+    },
+    Capture {
+        name: &'static str,
+        atom: usize,
+    },
+    Scope {
+        atom: usize,
+    },
+    Ignore {
+        atom: usize,
+    },
+    Cut,
+    StateSet {
+        slot: &'static str,
+        value: Option<&'static str>,
+        expr: Option<usize>,
+    },
+    StatePush {
+        slot: &'static str,
+        value: Option<&'static str>,
+        expr: Option<usize>,
+    },
+    StatePop {
+        slot: &'static str,
+    },
+    StatePeek {
+        slot: &'static str,
+    },
+    StateShift {
+        slot: &'static str,
+    },
+    StateInc {
+        slot: &'static str,
+    },
+    StateDec {
+        slot: &'static str,
+    },
+    StateCount {
+        slot: &'static str,
+        value: i64,
+    },
+    StateCopy {
+        src: &'static str,
+        dst: &'static str,
+    },
+    StateEq {
+        slot: &'static str,
+        value: &'static str,
+    },
+    StateMatch {
+        slot: &'static str,
+        ascii: bool,
+    },
+    StateSwitch {
+        slot: &'static str,
+        arms: &'static [(&'static str, usize)],
+        default: Option<usize>,
+    },
 }
+
+/// Non-cryptographic hasher for the parser's internal memo/interner maps.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = self.0;
+        for &byte in bytes {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        self.0 = hash;
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct FastBuild;
+
+impl std::hash::BuildHasher for FastBuild {
+    type Hasher = FastHasher;
+
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0xCBF2_9CE4_8422_2325)
+    }
+}
+
+type FastMap<K, V> = std::collections::HashMap<K, V, FastBuild>;
 
 /// Interned hash key: parsanol compares hash keys by string-pool index while
 /// rendering them by text. Equal text may legitimately have distinct ids (its
 /// `store_hash` does not populate the intern lookup), and the shape transform
 /// observes that distinction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Key {
     id: usize,
-    text: String,
+    text: &'static str,
 }
 
+type NodeId = usize;
+
 #[derive(Clone, Debug)]
-enum Node {
+enum NodeData {
     Nil,
     InputRef { offset: usize, length: usize },
     Str(String),
-    Array { items: Vec<Node> },
-    Hash(Vec<(Key, Node)>),
+    Array { items: Vec<NodeId> },
+    Hash { pairs: Vec<(Key, NodeId)> },
+}
+
+/// Flat arena of parse-tree nodes: memo entries and transform results are
+/// `NodeId` handles, so cache hits and tree rewrites never deep-clone nodes.
+#[derive(Default)]
+struct AstArena {
+    nodes: Vec<NodeData>,
+}
+
+impl AstArena {
+    fn new() -> Self {
+        Self {
+            nodes: Vec::with_capacity(1024),
+        }
+    }
+
+    fn alloc(&mut self, data: NodeData) -> NodeId {
+        let id = self.nodes.len();
+        self.nodes.push(data);
+        id
+    }
+
+    fn get(&self, id: NodeId) -> &NodeData {
+        &self.nodes[id]
+    }
 }
 
 /// Minimal model of parsanol's `AstArena` string pool for key identity.
@@ -272,7 +416,7 @@ enum Node {
 struct Interner {
     next_id: usize,
     input_offsets: Vec<usize>,
-    interned: std::collections::HashMap<String, usize>,
+    interned: FastMap<String, usize>,
 }
 
 impl Interner {
@@ -293,15 +437,12 @@ impl Interner {
 
     /// `string_pool` entry inserted by `store_hash`: not added to the intern
     /// lookup map.
-    fn store_hash_key(&mut self, text: &str) -> Key {
+    fn store_hash_key(&mut self, text: &'static str) -> Key {
         let id = match self.find(text) {
             Some(id) => id,
             None => self.allocate(0),
         };
-        Key {
-            id,
-            text: text.to_string(),
-        }
+        Key { id, text }
     }
 
     fn intern_string_index(&mut self, text: &str) -> usize {
@@ -313,51 +454,231 @@ impl Interner {
         id
     }
 
-    fn intern_string(&mut self, text: &str) -> Node {
+    fn intern_string(&mut self, arena: &mut AstArena, text: &str) -> NodeId {
         self.intern_string_index(text);
-        Node::Str(text.to_string())
+        arena.alloc(NodeData::Str(text.to_string()))
     }
 
-    fn intern_string_with_offset(&mut self, text: &str, offset: usize) -> Node {
+    fn intern_string_with_offset(
+        &mut self,
+        arena: &mut AstArena,
+        text: &str,
+        offset: usize,
+    ) -> NodeId {
         if let Some(id) = self.find(text) {
             if self.input_offsets[id] == offset {
-                return Node::InputRef {
+                return arena.alloc(NodeData::InputRef {
                     offset,
                     length: text.len(),
-                };
+                });
             }
         }
         let id = self.allocate(offset);
         self.interned.insert(text.to_string(), id);
-        Node::InputRef {
+        arena.alloc(NodeData::InputRef {
             offset,
             length: text.len(),
-        }
+        })
     }
 }
 
 const MAX_RECURSION_DEPTH: usize = 1000;
+const MAX_SCOPE_DEPTH: usize = 1000;
+
+/// A PARG runtime-state slot value (the capture store's state subset).
+#[derive(Clone, Debug)]
+enum StateValue {
+    Span { offset: usize, length: usize },
+    Text(String),
+    Stack(Vec<String>),
+    Counter(i64),
+}
+
+/// Generational scoped state store mirroring parsanol's `CaptureState` undo
+/// discipline: every write logs the previous value; scopes restore or commit
+/// the log prefix.
+#[derive(Default)]
+struct StateStore {
+    slots: std::collections::BTreeMap<String, StateValue>,
+    log: Vec<(String, Option<StateValue>)>,
+    scopes: Vec<usize>,
+}
+
+impl StateStore {
+    fn push_scope(&mut self) -> Result<(), Error> {
+        if self.scopes.len() >= MAX_SCOPE_DEPTH {
+            return Err(Error::unsupported(
+                "recursion-limit",
+                format!("parser scope depth limit {MAX_SCOPE_DEPTH} exceeded"),
+            ));
+        }
+        self.scopes.push(self.log.len());
+        Ok(())
+    }
+
+    fn commit_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn pop_scope(&mut self) {
+        if let Some(start) = self.scopes.pop() {
+            while self.log.len() > start {
+                let (slot, previous) = self.log.pop().expect("logged write");
+                match previous {
+                    Some(value) => {
+                        self.slots.insert(slot, value);
+                    }
+                    None => {
+                        self.slots.remove(&slot);
+                    }
+                }
+            }
+        }
+    }
+
+    fn store(&mut self, slot: &str, value: StateValue) {
+        let previous = self.slots.get(slot).cloned();
+        self.log.push((slot.to_string(), previous));
+        self.slots.insert(slot.to_string(), value);
+    }
+
+    fn get(&self, slot: &str) -> Option<&StateValue> {
+        self.slots.get(slot)
+    }
+
+    fn state_text(&self, slot: &str, input: &str) -> Option<String> {
+        match self.slots.get(slot)? {
+            StateValue::Span { offset, length } => input
+                .get(*offset..offset.saturating_add(*length))
+                .map(str::to_string),
+            StateValue::Text(text) => Some(text.clone()),
+            StateValue::Stack(_) | StateValue::Counter(_) => None,
+        }
+    }
+
+    /// Content signature of the visible state; used as the memo key for
+    /// state-dependent atoms so backtracking converges to the same key.
+    fn signature(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x1000_0000_01B3);
+        };
+        for (slot, value) in &self.slots {
+            for byte in slot.as_bytes() {
+                mix(*byte as u64);
+            }
+            match value {
+                StateValue::Span { offset, length } => {
+                    mix(1);
+                    mix(*offset as u64);
+                    mix(*length as u64);
+                }
+                StateValue::Text(text) => {
+                    mix(2);
+                    mix(text.len() as u64);
+                    for byte in text.as_bytes() {
+                        mix(*byte as u64);
+                    }
+                }
+                StateValue::Stack(items) => {
+                    mix(3);
+                    mix(items.len() as u64);
+                    for item in items {
+                        mix(item.len() as u64);
+                        for byte in item.as_bytes() {
+                            mix(*byte as u64);
+                        }
+                    }
+                }
+                StateValue::Counter(counter) => {
+                    mix(4);
+                    mix(*counter as u64);
+                }
+            }
+            mix(0xff);
+        }
+        hash
+    }
+}
+
+type MemoResult = Option<(usize, NodeId)>;
+type MemoKey = (usize, usize, bool);
+type DynMemoKey = (usize, usize, bool, u64);
 
 struct Parser<'a> {
     input: &'a str,
     atoms: &'static [Atom],
-    memo: std::collections::HashMap<(usize, usize, bool), Option<(usize, Node)>>,
+    memo_modes: &'static [u8],
+    memo: FastMap<MemoKey, MemoResult>,
+    dyn_memo: FastMap<DynMemoKey, MemoResult>,
     depth: usize,
     interner: Interner,
+    arena: AstArena,
+    sequence_tag: Option<NodeId>,
+    repetition_tag: Option<NodeId>,
+    maybe_tag: Option<NodeId>,
+    state: StateStore,
+    stateful: bool,
 }
 
 impl<'a> Parser<'a> {
-    fn new(input: &'a str, atoms: &'static [Atom]) -> Self {
+    fn new(input: &'a str, atoms: &'static [Atom], memo_modes: &'static [u8]) -> Self {
         Self {
             input,
             atoms,
-            memo: std::collections::HashMap::new(),
+            memo_modes,
+            memo: FastMap::default(),
+            dyn_memo: FastMap::default(),
             depth: 0,
             interner: Interner::new(),
+            arena: AstArena::new(),
+            sequence_tag: None,
+            repetition_tag: None,
+            maybe_tag: None,
+            state: StateStore::default(),
+            stateful: !memo_modes.is_empty(),
         }
     }
 
-    fn parse(&mut self, root: usize) -> Result<Option<Node>, Error> {
+    fn memo_mode(&self, atom_id: usize) -> u8 {
+        self.memo_modes.get(atom_id).copied().unwrap_or(0)
+    }
+
+    fn apply_consume_all(
+        &self,
+        result: Option<(usize, NodeId)>,
+        consume_all: bool,
+    ) -> Option<(usize, NodeId)> {
+        match result {
+            Some((end, _)) if consume_all && end != self.input.len() => None,
+            other => other,
+        }
+    }
+
+    fn tag_node(&mut self, tag: &'static str) -> NodeId {
+        let cached = match tag {
+            ":sequence" => self.sequence_tag,
+            ":repetition" => self.repetition_tag,
+            _ => self.maybe_tag,
+        };
+        if let Some(id) = cached {
+            return id;
+        }
+        let id = self.arena.alloc(NodeData::Str(tag.to_string()));
+        match tag {
+            ":sequence" => self.sequence_tag = Some(id),
+            ":repetition" => self.repetition_tag = Some(id),
+            _ => self.maybe_tag = Some(id),
+        }
+        id
+    }
+
+    fn nil_node(&mut self) -> NodeId {
+        self.arena.alloc(NodeData::Nil)
+    }
+
+    fn parse(&mut self, root: usize) -> Result<Option<NodeId>, Error> {
         match self.match_atom(root, 0, true)? {
             Some((end, node)) if end == self.input.len() => Ok(Some(node)),
             _ => Ok(None),
@@ -369,14 +690,30 @@ impl<'a> Parser<'a> {
         atom_id: usize,
         pos: usize,
         consume_all: bool,
-    ) -> Result<Option<(usize, Node)>, Error> {
-        let key = (atom_id, pos, consume_all);
-        if let Some(cached) = self.memo.get(&key) {
-            return Ok(cached.clone());
+    ) -> Result<Option<(usize, NodeId)>, Error> {
+        match self.memo_mode(atom_id) {
+            2 => self.match_atom_uncached(atom_id, pos, consume_all),
+            1 => {
+                let signature = self.state.signature();
+                let key = (atom_id, pos, consume_all, signature);
+                if let Some(cached) = self.dyn_memo.get(&key).copied() {
+                    return Ok(self.apply_consume_all(cached, consume_all));
+                }
+                let raw = self.match_atom_uncached(atom_id, pos, consume_all)?;
+                self.dyn_memo.insert(key, raw);
+                Ok(self.apply_consume_all(raw, consume_all))
+            }
+            _ => {
+                let key = (atom_id, pos, consume_all);
+                if let Some(cached) = self.memo.get(&key).copied() {
+                    return Ok(cached);
+                }
+                let raw = self.match_atom_uncached(atom_id, pos, consume_all)?;
+                let result = self.apply_consume_all(raw, consume_all);
+                self.memo.insert(key, result);
+                Ok(result)
+            }
         }
-        let result = self.match_atom_uncached(atom_id, pos, consume_all)?;
-        self.memo.insert(key, result.clone());
-        Ok(result)
     }
 
     fn match_atom_uncached(
@@ -384,7 +721,7 @@ impl<'a> Parser<'a> {
         atom_id: usize,
         pos: usize,
         consume_all: bool,
-    ) -> Result<Option<(usize, Node)>, Error> {
+    ) -> Result<Option<(usize, NodeId)>, Error> {
         let atom = *self.atoms.get(atom_id).ok_or_else(|| {
             Error::unsupported(
                 "atom-index",
@@ -393,31 +730,64 @@ impl<'a> Parser<'a> {
         })?;
         match atom {
             Atom::Str(pattern) => Ok(self.match_str(pattern, pos)),
-            Atom::StrIgnoreCase(pattern) => Ok(self.match_str_ignore_case(pattern, pos)),
-            Atom::CharClass(ranges) => Ok(self.match_char_class(ranges, pos)),
+            Atom::CharClass(class) => Ok(self.match_class(class, pos)),
+            Atom::CharSeq(classes) => Ok(self.match_class_seq(classes, pos)),
             Atom::Sequence(atoms) => {
-                let mut current = pos;
-                let mut items = Vec::with_capacity(atoms.len() + 1);
-                for (index, &child) in atoms.iter().enumerate() {
-                    let last = index + 1 == atoms.len();
-                    match self.match_atom(child, current, consume_all && last)? {
-                        Some((end, node)) => {
-                            items.push(node);
-                            current = end;
+                if self.stateful {
+                    self.state.push_scope()?;
+                }
+                let outcome = (|| -> Result<Option<(usize, NodeId)>, Error> {
+                    let mut current = pos;
+                    let mut items = Vec::with_capacity(atoms.len() + 1);
+                    for (index, &child) in atoms.iter().enumerate() {
+                        let last = index + 1 == atoms.len();
+                        match self.match_atom(child, current, consume_all && last)? {
+                            Some((end, node)) => {
+                                items.push(node);
+                                current = end;
+                            }
+                            None => return Ok(None),
                         }
-                        None => return Ok(None),
+                    }
+                    self.interner.intern_string_index(":sequence");
+                    let tag = self.tag_node(":sequence");
+                    let mut tagged = Vec::with_capacity(items.len() + 1);
+                    tagged.push(tag);
+                    tagged.extend(items);
+                    let node = self.arena.alloc(NodeData::Array { items: tagged });
+                    Ok(Some((current, node)))
+                })();
+                if self.stateful {
+                    match &outcome {
+                        Ok(Some(_)) => self.state.commit_scope(),
+                        _ => self.state.pop_scope(),
                     }
                 }
-                self.interner.intern_string_index(":sequence");
-                let mut tagged = Vec::with_capacity(items.len() + 1);
-                tagged.push(Node::Str(":sequence".to_string()));
-                tagged.extend(items);
-                Ok(Some((current, Node::Array { items: tagged })))
+                outcome
             }
             Atom::Alternative(atoms) => {
                 for &child in atoms {
-                    if let Some(result) = self.match_atom(child, pos, consume_all)? {
-                        return Ok(Some(result));
+                    if self.stateful {
+                        self.state.push_scope()?;
+                    }
+                    match self.match_atom(child, pos, consume_all) {
+                        Ok(Some(result)) => {
+                            if self.stateful {
+                                self.state.commit_scope();
+                            }
+                            return Ok(Some(result));
+                        }
+                        Err(error) => {
+                            if self.stateful {
+                                self.state.pop_scope();
+                            }
+                            return Err(error);
+                        }
+                        Ok(None) => {
+                            if self.stateful {
+                                self.state.pop_scope();
+                            }
+                        }
                     }
                 }
                 Ok(None)
@@ -431,7 +801,10 @@ impl<'a> Parser<'a> {
             Atom::Named { name, atom } => match self.match_atom(atom, pos, consume_all)? {
                 Some((end, value)) => {
                     let key = self.interner.store_hash_key(name);
-                    Ok(Some((end, Node::Hash(vec![(key, value)]))))
+                    let node = self.arena.alloc(NodeData::Hash {
+                        pairs: vec![(key, value)],
+                    });
+                    Ok(Some((end, node)))
                 }
                 None => Ok(None),
             },
@@ -449,74 +822,376 @@ impl<'a> Parser<'a> {
                 result
             }
             Atom::Lookahead { atom, positive } => {
-                let inner = self.match_atom(atom, pos, consume_all)?;
+                if self.stateful {
+                    self.state.push_scope()?;
+                }
+                let inner = self.match_atom(atom, pos, consume_all);
+                if self.stateful {
+                    self.state.pop_scope();
+                }
+                let inner = inner?;
                 if inner.is_some() == positive {
-                    Ok(Some((pos, Node::Nil)))
+                    Ok(Some((pos, self.nil_node())))
                 } else {
                     Ok(None)
+                }
+            }
+            Atom::LookbehindLiteral {
+                count,
+                pattern,
+                positive,
+            } => {
+                let matched = pos >= count
+                    && self
+                        .input
+                        .as_bytes()
+                        .get(pos - count..pos)
+                        .is_some_and(|bytes| bytes == pattern.as_bytes());
+                if matched == positive {
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    Ok(None)
+                }
+            }
+            Atom::LookbehindRegex { classes, positive } => {
+                let matched = self.match_classes_ending_at(pos, classes);
+                if matched == positive {
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    Ok(None)
+                }
+            }
+            Atom::WordBoundary { class, positive } => {
+                let before = self
+                    .input
+                    .get(..pos)
+                    .and_then(|prefix| prefix.chars().next_back())
+                    .is_some_and(|character| self.class_matches_char(class, character));
+                let after = self
+                    .input
+                    .get(pos..)
+                    .and_then(|rest| rest.chars().next())
+                    .is_some_and(|character| self.class_matches_char(class, character));
+                if (before != after) == positive {
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    Ok(None)
+                }
+            }
+            Atom::Capture { name, atom } => match self.match_atom(atom, pos, consume_all)? {
+                Some((end, node)) => {
+                    self.state.store(
+                        name,
+                        StateValue::Span {
+                            offset: pos,
+                            length: end - pos,
+                        },
+                    );
+                    Ok(Some((end, node)))
+                }
+                None => Ok(None),
+            },
+            Atom::Scope { atom } => {
+                if self.stateful {
+                    self.state.push_scope()?;
+                }
+                let result = self.match_atom(atom, pos, consume_all);
+                if self.stateful {
+                    self.state.pop_scope();
+                }
+                result
+            }
+            Atom::Ignore { atom } => match self.match_atom(atom, pos, consume_all)? {
+                Some((end, _)) => Ok(Some((end, self.nil_node()))),
+                None => Ok(None),
+            },
+            Atom::Cut => Ok(Some((pos, self.nil_node()))),
+            Atom::StateSet { slot, value, expr } => {
+                if let Some(literal) = value {
+                    self.state
+                        .store(slot, StateValue::Text(literal.to_string()));
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    let expr = expr.ok_or_else(|| {
+                        Error::unsupported(
+                            "StateSet",
+                            "StateSet carries neither a literal value nor an expression",
+                        )
+                    })?;
+                    match self.match_atom(expr, pos, consume_all)? {
+                        Some((end, node)) => {
+                            let span = self
+                                .input
+                                .get(pos..end)
+                                .ok_or_else(|| {
+                                    Error::unsupported(
+                                        "state-span",
+                                        "StateSet expression ended outside the input",
+                                    )
+                                })?
+                                .to_string();
+                            self.state.store(slot, StateValue::Text(span));
+                            Ok(Some((end, node)))
+                        }
+                        None => Ok(None),
+                    }
+                }
+            }
+            Atom::StatePush { slot, value, expr } => {
+                let base = match self.state.get(slot).cloned() {
+                    None => Vec::new(),
+                    Some(StateValue::Stack(items)) => items,
+                    Some(_) => return Ok(None),
+                };
+                if let Some(literal) = value {
+                    let mut items = base;
+                    items.push(literal.to_string());
+                    self.state.store(slot, StateValue::Stack(items));
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    let expr = expr.ok_or_else(|| {
+                        Error::unsupported(
+                            "StatePush",
+                            "StatePush carries neither a literal value nor an expression",
+                        )
+                    })?;
+                    match self.match_atom(expr, pos, consume_all)? {
+                        Some((end, node)) => {
+                            let span = self
+                                .input
+                                .get(pos..end)
+                                .ok_or_else(|| {
+                                    Error::unsupported(
+                                        "state-span",
+                                        "StatePush expression ended outside the input",
+                                    )
+                                })?
+                                .to_string();
+                            let mut items = base;
+                            items.push(span);
+                            self.state.store(slot, StateValue::Stack(items));
+                            Ok(Some((end, node)))
+                        }
+                        None => Ok(None),
+                    }
+                }
+            }
+            Atom::StatePop { slot } => Ok(self.state_stack_op(slot, pos, false, true)),
+            Atom::StatePeek { slot } => Ok(self.state_stack_op(slot, pos, false, false)),
+            Atom::StateShift { slot } => Ok(self.state_stack_op(slot, pos, true, true)),
+            Atom::StateInc { slot } => self.state_counter(slot, 1, pos),
+            Atom::StateDec { slot } => self.state_counter(slot, -1, pos),
+            Atom::StateCount { slot, value } => {
+                let current = match self.state.get(slot) {
+                    None => 0i64,
+                    Some(StateValue::Counter(current)) => *current,
+                    Some(_) => return Ok(None),
+                };
+                if current == value {
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    Ok(None)
+                }
+            }
+            Atom::StateCopy { src, dst } => {
+                let Some(value) = self.state.get(src).cloned() else {
+                    return Ok(None);
+                };
+                self.state.store(dst, value);
+                Ok(Some((pos, self.nil_node())))
+            }
+            Atom::StateEq { slot, value } => {
+                let matched = self
+                    .state
+                    .state_text(slot, self.input)
+                    .as_deref()
+                    .is_some_and(|actual| actual == value);
+                if matched {
+                    Ok(Some((pos, self.nil_node())))
+                } else {
+                    Ok(None)
+                }
+            }
+            Atom::StateMatch { slot, ascii } => {
+                let Some(expected) = self.state.state_text(slot, self.input) else {
+                    return Ok(None);
+                };
+                let bytes = self.input.as_bytes();
+                let length = expected.len();
+                let matched = if ascii {
+                    pos.checked_add(length)
+                        .and_then(|end| bytes.get(pos..end))
+                        .is_some_and(|actual| actual.eq_ignore_ascii_case(expected.as_bytes()))
+                } else {
+                    bytes
+                        .get(pos..)
+                        .is_some_and(|rest| rest.starts_with(expected.as_bytes()))
+                };
+                if matched {
+                    let node = self.arena.alloc(NodeData::InputRef {
+                        offset: pos,
+                        length,
+                    });
+                    Ok(Some((pos + length, node)))
+                } else {
+                    Ok(None)
+                }
+            }
+            Atom::StateSwitch {
+                slot,
+                arms,
+                default,
+            } => {
+                let Some(current) = self.state.state_text(slot, self.input) else {
+                    return Ok(None);
+                };
+                let mut target = None;
+                for &(value, atom) in arms {
+                    if value == current.as_str() {
+                        target = Some(atom);
+                        break;
+                    }
+                }
+                let target = target.or(default);
+                match target {
+                    Some(atom) => self.match_atom(atom, pos, consume_all),
+                    None => Ok(None),
                 }
             }
         }
     }
 
-    fn match_str(&self, pattern: &str, pos: usize) -> Option<(usize, Node)> {
+    fn match_str(&mut self, pattern: &str, pos: usize) -> Option<(usize, NodeId)> {
         let bytes = self.input.as_bytes();
         let end = pos.checked_add(pattern.len())?;
         if end > bytes.len() || &bytes[pos..end] != pattern.as_bytes() {
             return None;
         }
-        Some((
-            end,
-            Node::InputRef {
-                offset: pos,
-                length: pattern.len(),
-            },
-        ))
+        let node = self.arena.alloc(NodeData::InputRef {
+            offset: pos,
+            length: pattern.len(),
+        });
+        Some((end, node))
     }
 
-    fn match_str_ignore_case(&self, pattern: &str, pos: usize) -> Option<(usize, Node)> {
-        let bytes = self.input.as_bytes();
-        let pattern_bytes = pattern.as_bytes();
-        let end = pos.checked_add(pattern_bytes.len())?;
-        if end > bytes.len() {
-            return None;
-        }
-        let slice = &bytes[pos..end];
-        if slice
-            .iter()
-            .zip(pattern_bytes.iter())
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
-        {
-            Some((
-                end,
-                Node::InputRef {
-                    offset: pos,
-                    length: pattern_bytes.len(),
-                },
-            ))
-        } else {
-            None
-        }
+    fn match_class(&mut self, class_id: usize, pos: usize) -> Option<(usize, NodeId)> {
+        let ranges = CHAR_CLASSES.get(class_id)?;
+        self.match_ranges(ranges, pos)
     }
 
-    fn match_char_class(&self, ranges: &[(u32, u32)], pos: usize) -> Option<(usize, Node)> {
+    fn match_ranges(&mut self, ranges: &[(u32, u32)], pos: usize) -> Option<(usize, NodeId)> {
         let rest = self.input.get(pos..)?;
         let character = rest.chars().next()?;
         let code = character as u32;
-        let matched = ranges
+        if !ranges
             .iter()
-            .any(|&(start, end)| start <= code && code <= end);
-        if !matched {
+            .any(|&(start, end)| start <= code && code <= end)
+        {
             return None;
         }
         let length = character.len_utf8();
-        Some((
-            pos + length,
-            Node::InputRef {
-                offset: pos,
-                length,
-            },
-        ))
+        let node = self.arena.alloc(NodeData::InputRef {
+            offset: pos,
+            length,
+        });
+        Some((pos + length, node))
+    }
+
+    fn match_class_seq(&mut self, classes: &[usize], pos: usize) -> Option<(usize, NodeId)> {
+        let mut current = pos;
+        for &class_id in classes {
+            let ranges = CHAR_CLASSES.get(class_id)?;
+            let (end, _) = self.match_ranges(ranges, current)?;
+            current = end;
+        }
+        let node = self.arena.alloc(NodeData::InputRef {
+            offset: pos,
+            length: current - pos,
+        });
+        Some((current, node))
+    }
+
+    fn class_matches_char(&self, class_id: usize, character: char) -> bool {
+        let code = character as u32;
+        CHAR_CLASSES.get(class_id).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|&(start, end)| start <= code && code <= end)
+        })
+    }
+
+    fn match_classes_ending_at(&self, pos: usize, classes: &[usize]) -> bool {
+        let Some(prefix) = self.input.get(..pos) else {
+            return false;
+        };
+        let mut characters = prefix.chars().rev();
+        for &class_id in classes.iter().rev() {
+            let Some(character) = characters.next() else {
+                return false;
+            };
+            if !self.class_matches_char(class_id, character) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn state_stack_op(
+        &mut self,
+        slot: &str,
+        pos: usize,
+        shift: bool,
+        remove: bool,
+    ) -> Option<(usize, NodeId)> {
+        let items = match self.state.get(slot) {
+            Some(StateValue::Stack(items)) if !items.is_empty() => items.clone(),
+            _ => return None,
+        };
+        let expected = if shift {
+            items.first()?.clone()
+        } else {
+            items.last()?.clone()
+        };
+        let rest = self.input.as_bytes().get(pos..)?;
+        if !rest.starts_with(expected.as_bytes()) {
+            return None;
+        }
+        let length = expected.len();
+        if remove {
+            let mut remaining = items;
+            if shift {
+                remaining.remove(0);
+            } else {
+                remaining.pop();
+            }
+            self.state.store(slot, StateValue::Stack(remaining));
+        }
+        let node = self.arena.alloc(NodeData::InputRef {
+            offset: pos,
+            length,
+        });
+        Some((pos + length, node))
+    }
+
+    fn state_counter(
+        &mut self,
+        slot: &str,
+        delta: i64,
+        pos: usize,
+    ) -> Result<Option<(usize, NodeId)>, Error> {
+        let current = match self.state.get(slot) {
+            None => 0i64,
+            Some(StateValue::Counter(current)) => *current,
+            Some(_) => return Ok(None),
+        };
+        let Some(next) = current.checked_add(delta) else {
+            return Err(Error::unsupported(
+                "state-counter-overflow",
+                format!("state counter {slot:?} overflowed"),
+            ));
+        };
+        self.state.store(slot, StateValue::Counter(next));
+        Ok(Some((pos, self.nil_node())))
     }
 
     fn match_repetition(
@@ -527,29 +1202,25 @@ impl<'a> Parser<'a> {
         tag: RepetitionTag,
         pos: usize,
         consume_all: bool,
-    ) -> Result<Option<(usize, Node)>, Error> {
+    ) -> Result<Option<(usize, NodeId)>, Error> {
+        if self.stateful {
+            self.state.push_scope()?;
+        }
         let mut current = pos;
         let mut count = 0usize;
-        let mut items: Vec<Node> = Vec::new();
-        match max {
-            Some(max_count) => {
-                while count < max_count {
-                    match self.match_atom(atom, current, false)? {
-                        Some((end, node)) => {
-                            let progressed = end != current;
-                            items.push(node);
-                            current = end;
-                            count += 1;
-                            if !progressed {
-                                break;
-                            }
-                        }
-                        None => break,
-                    }
+        let mut items: Vec<NodeId> = Vec::new();
+        while max.is_none_or(|max_count| count < max_count) {
+            if self.stateful {
+                if let Err(error) = self.state.push_scope() {
+                    self.state.pop_scope();
+                    return Err(error);
                 }
             }
-            None => {
-                while let Some((end, node)) = self.match_atom(atom, current, false)? {
+            match self.match_atom(atom, current, false) {
+                Ok(Some((end, node))) => {
+                    if self.stateful {
+                        self.state.commit_scope();
+                    }
                     let progressed = end != current;
                     items.push(node);
                     current = end;
@@ -558,10 +1229,29 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
+                Ok(None) => {
+                    if self.stateful {
+                        self.state.pop_scope();
+                    }
+                    break;
+                }
+                Err(error) => {
+                    if self.stateful {
+                        self.state.pop_scope();
+                        self.state.pop_scope();
+                    }
+                    return Err(error);
+                }
             }
         }
         if count < min {
+            if self.stateful {
+                self.state.pop_scope();
+            }
             return Ok(None);
+        }
+        if self.stateful {
+            self.state.commit_scope();
         }
         if consume_all && current != self.input.len() {
             return Ok(None);
@@ -575,10 +1265,12 @@ impl<'a> Parser<'a> {
             RepetitionTag::Maybe => ":maybe",
         };
         self.interner.intern_string_index(tag_name);
+        let tag_node = self.tag_node(tag_name);
         let mut tagged = Vec::with_capacity(items.len() + 1);
-        tagged.push(Node::Str(tag_name.to_string()));
+        tagged.push(tag_node);
         tagged.extend(items);
-        Ok(Some((current, Node::Array { items: tagged })))
+        let node = self.arena.alloc(NodeData::Array { items: tagged });
+        Ok(Some((current, node)))
     }
 }
 
@@ -587,20 +1279,20 @@ impl<'a> Parser<'a> {
 // portable::parslet_transform; byte-compatible shape leaf extraction)
 // ---------------------------------------------------------------------------
 
-fn is_tag_node(node: &Node, input: &str) -> bool {
-    match node {
-        Node::Str(text) => text.starts_with(':'),
-        Node::InputRef { offset, length } => input
+fn is_tag_node(arena: &AstArena, node: NodeId, input: &str) -> bool {
+    match arena.get(node) {
+        NodeData::Str(text) => text.starts_with(':'),
+        NodeData::InputRef { offset, length } => input
             .get(*offset..*offset + *length)
             .is_some_and(|text| text.starts_with(':')),
         _ => false,
     }
 }
 
-fn tag_text(node: &Node, input: &str) -> String {
-    match node {
-        Node::Str(text) => text.clone(),
-        Node::InputRef { offset, length } => input
+fn tag_text(arena: &AstArena, node: NodeId, input: &str) -> String {
+    match arena.get(node) {
+        NodeData::Str(text) => text.clone(),
+        NodeData::InputRef { offset, length } => input
             .get(*offset..*offset + *length)
             .unwrap_or("")
             .to_string(),
@@ -608,338 +1300,390 @@ fn tag_text(node: &Node, input: &str) -> String {
     }
 }
 
-fn is_tagged_with(node: &Node, tag: &str, input: &str) -> bool {
-    match node {
-        Node::Array { items } if !items.is_empty() => {
-            is_tag_node(&items[0], input) && tag_text(&items[0], input) == tag
+fn is_tagged_with(arena: &AstArena, node: NodeId, tag: &str, input: &str) -> bool {
+    match arena.get(node) {
+        NodeData::Array { items } if !items.is_empty() => {
+            is_tag_node(arena, items[0], input) && tag_text(arena, items[0], input) == tag
         }
         _ => false,
     }
 }
 
-fn is_empty_string_node(node: &Node) -> bool {
-    match node {
-        Node::InputRef { length, .. } => *length == 0,
-        Node::Str(text) => text.is_empty(),
+fn is_empty_string_node(arena: &AstArena, node: NodeId) -> bool {
+    match arena.get(node) {
+        NodeData::InputRef { length, .. } => *length == 0,
+        NodeData::Str(text) => text.is_empty(),
         _ => false,
     }
 }
 
-fn array_items_of(node: &Node) -> Option<&[Node]> {
-    match node {
-        Node::Array { items } => Some(items),
+fn array_items_of(arena: &AstArena, node: NodeId) -> Option<&[NodeId]> {
+    match arena.get(node) {
+        NodeData::Array { items } => Some(items),
         _ => None,
     }
 }
 
-fn is_hash_with_key(node: &Node, key: &str) -> bool {
-    match node {
-        Node::Hash(pairs) => pairs.len() == 1 && pairs[0].0.text == key,
+fn is_hash_with_key(arena: &AstArena, node: NodeId, key: &str) -> bool {
+    match arena.get(node) {
+        NodeData::Hash { pairs } => pairs.len() == 1 && pairs[0].0.text == key,
         _ => false,
     }
 }
 
-fn all_items_hash_with_key(items: &[Node], key: &str) -> bool {
-    !items.is_empty() && items.iter().all(|item| is_hash_with_key(item, key))
+fn all_items_hash_with_key(arena: &AstArena, items: &[NodeId], key: &str) -> bool {
+    !items.is_empty() && items.iter().all(|&item| is_hash_with_key(arena, item, key))
 }
 
-fn get_single_key(node: &Node) -> Option<usize> {
-    match node {
-        Node::Hash(pairs) if pairs.len() == 1 => Some(pairs[0].0.id),
+fn get_single_key(arena: &AstArena, node: NodeId) -> Option<usize> {
+    match arena.get(node) {
+        NodeData::Hash { pairs } if pairs.len() == 1 => Some(pairs[0].0.id),
         _ => None,
     }
 }
 
-fn raw_value_is_absent_maybe(value: &Node, input: &str) -> bool {
-    is_tagged_with(value, ":maybe", input)
-        && array_items_of(value)
-            .is_some_and(|items| items.iter().all(|item| is_tag_node(item, input)))
+fn raw_value_is_absent_maybe(arena: &AstArena, value: NodeId, input: &str) -> bool {
+    is_tagged_with(arena, value, ":maybe", input)
+        && array_items_of(arena, value)
+            .is_some_and(|items| items.iter().all(|&item| is_tag_node(arena, item, input)))
 }
 
-fn wrap_with_key(key: &str, value: Node, interner: &mut Interner) -> Node {
+fn wrap_with_key(
+    arena: &mut AstArena,
+    interner: &mut Interner,
+    key: &'static str,
+    value: NodeId,
+) -> NodeId {
     let key = interner.store_hash_key(key);
-    Node::Hash(vec![(key, value)])
+    arena.alloc(NodeData::Hash {
+        pairs: vec![(key, value)],
+    })
 }
 
-fn store_array_node(items: &[Node]) -> Node {
-    Node::Array {
+fn store_array_node(arena: &mut AstArena, items: &[NodeId]) -> NodeId {
+    arena.alloc(NodeData::Array {
         items: items.to_vec(),
-    }
+    })
 }
 
-fn to_parslet_compatible(node: &Node, input: &str, interner: &mut Interner) -> Node {
-    to_parslet_compatible_in(node, input, false, interner)
+fn to_parslet_compatible(
+    node: NodeId,
+    input: &str,
+    arena: &mut AstArena,
+    interner: &mut Interner,
+) -> NodeId {
+    to_parslet_compatible_in(node, input, false, arena, interner)
 }
 
 fn to_parslet_compatible_in(
-    node: &Node,
+    node: NodeId,
     input: &str,
     named: bool,
+    arena: &mut AstArena,
     interner: &mut Interner,
-) -> Node {
-    match node {
-        Node::Array { items } => {
-            let (tag_kind, content): (Option<String>, &[Node]) = match items.split_first() {
-                Some((first, rest)) if is_tag_node(first, input) => {
-                    (Some(tag_text(first, input)), rest)
+) -> NodeId {
+    let data = arena.get(node).clone();
+    match data {
+        NodeData::Array { items } => {
+            let (tag_kind, content): (Option<String>, Vec<NodeId>) = match items.split_first() {
+                Some((first, rest)) if is_tag_node(arena, *first, input) => {
+                    (Some(tag_text(arena, *first, input)), rest.to_vec())
                 }
-                _ => (None, items.as_slice()),
+                _ => (None, items),
             };
             match tag_kind.as_deref() {
                 Some(":maybe") => {
                     if content.is_empty() {
-                        return interner.intern_string("");
+                        return interner.intern_string(arena, "");
                     }
-                    return to_parslet_compatible_in(&content[0], input, false, interner);
+                    return to_parslet_compatible_in(content[0], input, false, arena, interner);
                 }
                 Some(":repetition") => {
                     if content.is_empty() {
                         if named {
-                            return store_array_node(&[]);
+                            return store_array_node(arena, &[]);
                         }
-                        return interner.intern_string("");
+                        return interner.intern_string(arena, "");
                     }
-                    let transformed_items: Vec<Node> = content
+                    let transformed_items: Vec<NodeId> = content
                         .iter()
-                        .map(|item| to_parslet_compatible_in(item, input, false, interner))
+                        .map(|&item| to_parslet_compatible_in(item, input, false, arena, interner))
                         .collect();
-                    return flatten_repetition(&transformed_items, input, interner);
+                    return flatten_repetition(&transformed_items, input, arena, interner);
                 }
                 Some(tag) if tag != ":repetition" && tag != ":maybe" && content.is_empty() => {
-                    return interner.intern_string("");
+                    return interner.intern_string(arena, "");
                 }
                 _ => {}
             }
-            let transformed_items: Vec<Node> = content
+            let transformed_items: Vec<NodeId> = content
                 .iter()
-                .map(|item| to_parslet_compatible_in(item, input, false, interner))
+                .map(|&item| to_parslet_compatible_in(item, input, false, arena, interner))
                 .collect();
-            flatten_sequence(&transformed_items, input, interner)
+            flatten_sequence(&transformed_items, input, arena, interner)
         }
-        Node::Hash(pairs) => {
-            let text_pairs: Vec<(String, Node)> = pairs
-                .iter()
-                .map(|(key, value)| (key.text.clone(), value.clone()))
-                .collect();
-            if text_pairs.len() == 1 {
-                transform_single_key_hash(&text_pairs[0].0, &text_pairs[0].1, input, interner)
+        NodeData::Hash { pairs } => {
+            if pairs.len() == 1 {
+                let (key, value) = pairs[0];
+                transform_single_key_hash(key.text, value, input, arena, interner)
             } else {
-                transform_multi_key_hash(&text_pairs, input, interner)
+                transform_multi_key_hash(&pairs, input, arena, interner)
             }
         }
-        other => other.clone(),
+        _ => node,
     }
 }
 
-fn flatten_repetition(items: &[Node], input: &str, interner: &mut Interner) -> Node {
-    let mut flat: Vec<Node> = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            Node::Array { items: nested } => flat.extend(nested.iter().cloned()),
-            other => flat.push(other.clone()),
+fn flatten_repetition(
+    items: &[NodeId],
+    input: &str,
+    arena: &mut AstArena,
+    interner: &mut Interner,
+) -> NodeId {
+    let mut flat: Vec<NodeId> = Vec::with_capacity(items.len());
+    for &item in items {
+        match arena.get(item).clone() {
+            NodeData::Array { items: nested } => flat.extend(nested),
+            _ => flat.push(item),
         }
     }
     if flat.is_empty() {
-        return store_array_node(&[]);
+        return store_array_node(arena, &[]);
     }
-    if flat.iter().any(|item| matches!(item, Node::Hash(_))) {
-        let hashes: Vec<Node> = flat
+    if flat
+        .iter()
+        .any(|&item| matches!(arena.get(item), NodeData::Hash { .. }))
+    {
+        let hashes: Vec<NodeId> = flat
             .into_iter()
-            .filter(|item| matches!(item, Node::Hash(_)))
+            .filter(|&item| matches!(arena.get(item), NodeData::Hash { .. }))
             .collect();
-        return store_array_node(&hashes);
+        return store_array_node(arena, &hashes);
     }
     let mut string_parts: Vec<String> = Vec::with_capacity(flat.len());
     let mut first_input_offset: Option<usize> = None;
     let mut next_expected: Option<usize> = None;
     let mut contiguous = true;
-    for item in &flat {
-        match item {
-            Node::InputRef { offset, length } => {
+    for &item in &flat {
+        match arena.get(item).clone() {
+            NodeData::InputRef { offset, length } => {
                 if first_input_offset.is_none() {
-                    first_input_offset = Some(*offset);
+                    first_input_offset = Some(offset);
                 }
-                if next_expected.is_some_and(|expected| expected != *offset) {
+                if next_expected.is_some_and(|expected| expected != offset) {
                     contiguous = false;
                 }
                 next_expected = Some(offset + length);
-                if let Some(text) = input.get(*offset..*offset + *length) {
+                if let Some(text) = input.get(offset..offset + length) {
                     string_parts.push(text.to_string());
                 }
             }
-            Node::Str(text) => {
+            NodeData::Str(text) => {
                 if !text.starts_with(':') {
                     if !text.is_empty() {
                         contiguous = false;
                     }
-                    string_parts.push(text.clone());
+                    string_parts.push(text);
                 }
             }
-            _ => return store_array_node(&flat),
+            _ => return store_array_node(arena, &flat),
         }
     }
-    join_string_parts(&string_parts, first_input_offset, contiguous, interner)
+    join_string_parts(
+        arena,
+        interner,
+        &string_parts,
+        first_input_offset,
+        contiguous,
+    )
 }
 
 fn join_string_parts(
+    arena: &mut AstArena,
+    interner: &mut Interner,
     string_parts: &[String],
     first_input_offset: Option<usize>,
     contiguous: bool,
-    interner: &mut Interner,
-) -> Node {
+) -> NodeId {
     if string_parts.len() == 1 {
         if let Some(offset) = first_input_offset {
-            return interner.intern_string_with_offset(&string_parts[0], offset);
+            return interner.intern_string_with_offset(arena, &string_parts[0], offset);
         }
-        return interner.intern_string(&string_parts[0]);
+        return interner.intern_string(arena, &string_parts[0]);
     }
     let joined: String = string_parts.concat();
     match (contiguous, first_input_offset) {
-        (true, Some(offset)) => interner.intern_string_with_offset(&joined, offset),
-        _ => interner.intern_string(&joined),
+        (true, Some(offset)) => interner.intern_string_with_offset(arena, &joined, offset),
+        _ => interner.intern_string(arena, &joined),
     }
 }
 
 fn transform_single_key_hash(
-    key: &str,
-    value: &Node,
+    key: &'static str,
+    value: NodeId,
     input: &str,
+    arena: &mut AstArena,
     interner: &mut Interner,
-) -> Node {
-    if raw_value_is_absent_maybe(value, input) {
-        return wrap_with_key(key, Node::Nil, interner);
+) -> NodeId {
+    if raw_value_is_absent_maybe(arena, value, input) {
+        let nil = arena.alloc(NodeData::Nil);
+        return wrap_with_key(arena, interner, key, nil);
     }
-    let transformed = to_parslet_compatible_in(value, input, true, interner);
-    let is_tagged_repetition = is_tagged_with(value, ":repetition", input);
-    let is_raw_array_repetition = array_items_of(value)
+    let transformed = to_parslet_compatible_in(value, input, true, arena, interner);
+    let is_tagged_repetition = is_tagged_with(arena, value, ":repetition", input);
+    let is_raw_array_repetition = array_items_of(arena, value)
         .map(|items| {
-            let content: Vec<Node> = items
+            let content: Vec<NodeId> = items
                 .iter()
-                .filter(|item| !is_tag_node(item, input))
-                .cloned()
+                .filter(|&&item| !is_tag_node(arena, item, input))
+                .copied()
                 .collect();
-            all_items_hash_with_key(&content, key)
+            all_items_hash_with_key(arena, &content, key)
         })
         .unwrap_or(false);
-    let is_empty_repetition = matches!(value, Node::Array { items } if items.is_empty());
-    let is_transformed_repetition = array_items_of(&transformed)
-        .map(|items| all_items_hash_with_key(items, key))
+    let is_empty_repetition =
+        matches!(arena.get(value), NodeData::Array { items } if items.is_empty());
+    let is_transformed_repetition = array_items_of(arena, transformed)
+        .map(|items| all_items_hash_with_key(arena, items, key))
         .unwrap_or(false);
     let is_repetition = is_tagged_repetition
         || is_raw_array_repetition
         || is_transformed_repetition
         || is_empty_repetition;
     if is_repetition {
-        transform_repetition_value(key, transformed, interner)
-    } else if matches!(transformed, Node::Array { .. }) {
-        transform_array_value(key, transformed, interner)
+        transform_repetition_value(arena, interner, key, transformed)
+    } else if matches!(arena.get(transformed), NodeData::Array { .. }) {
+        transform_array_value(arena, interner, key, transformed)
     } else {
-        wrap_with_key(key, transformed, interner)
+        wrap_with_key(arena, interner, key, transformed)
     }
 }
 
-fn transform_repetition_value(key: &str, transformed: Node, interner: &mut Interner) -> Node {
-    let result = match &transformed {
-        Node::Array { items } => {
+fn transform_repetition_value(
+    arena: &mut AstArena,
+    interner: &mut Interner,
+    key: &'static str,
+    transformed: NodeId,
+) -> NodeId {
+    let data = arena.get(transformed).clone();
+    let replacement = match data {
+        NodeData::Array { items } => {
             if items.is_empty() {
-                store_array_node(&[])
-            } else if items.iter().all(|item| matches!(item, Node::Hash(_))) {
-                transformed.clone()
+                Some(store_array_node(arena, &[]))
+            } else if items
+                .iter()
+                .all(|&item| matches!(arena.get(item), NodeData::Hash { .. }))
+            {
+                None
             } else {
-                let rewrapped: Vec<Node> = items
+                let rewrapped: Vec<NodeId> = items
                     .iter()
-                    .map(|item| wrap_with_key(key, item.clone(), interner))
+                    .map(|&item| wrap_with_key(arena, interner, key, item))
                     .collect();
-                store_array_node(&rewrapped)
+                Some(store_array_node(arena, &rewrapped))
             }
         }
-        other if is_empty_string_node(other) => store_array_node(&[]),
-        other => other.clone(),
+        _ if is_empty_string_node(arena, transformed) => Some(store_array_node(arena, &[])),
+        _ => None,
     };
-    wrap_with_key(key, result, interner)
+    let result = replacement.unwrap_or(transformed);
+    wrap_with_key(arena, interner, key, result)
 }
 
-fn transform_array_value(key: &str, transformed: Node, interner: &mut Interner) -> Node {
-    let value = match &transformed {
-        Node::Array { items } if items.is_empty() => interner.intern_string(""),
-        _ => transformed.clone(),
+fn transform_array_value(
+    arena: &mut AstArena,
+    interner: &mut Interner,
+    key: &'static str,
+    transformed: NodeId,
+) -> NodeId {
+    let is_empty_array =
+        matches!(arena.get(transformed), NodeData::Array { items } if items.is_empty());
+    let value = if is_empty_array {
+        interner.intern_string(arena, "")
+    } else {
+        transformed
     };
-    wrap_with_key(key, value, interner)
+    wrap_with_key(arena, interner, key, value)
 }
 
 fn transform_multi_key_hash(
-    pairs: &[(String, Node)],
+    pairs: &[(Key, NodeId)],
     input: &str,
+    arena: &mut AstArena,
     interner: &mut Interner,
-) -> Node {
-    let transformed_owned: Vec<(String, Node)> = pairs
+) -> NodeId {
+    let mut transformed_values: Vec<NodeId> = Vec::with_capacity(pairs.len());
+    for &(_, value) in pairs {
+        let transformed_value = if raw_value_is_absent_maybe(arena, value, input) {
+            arena.alloc(NodeData::Nil)
+        } else {
+            to_parslet_compatible_in(value, input, true, arena, interner)
+        };
+        transformed_values.push(transformed_value);
+    }
+    let out_pairs: Vec<(Key, NodeId)> = pairs
         .iter()
-        .map(|(key, value)| {
-            let transformed_value = if raw_value_is_absent_maybe(value, input) {
-                Node::Nil
-            } else {
-                to_parslet_compatible_in(value, input, true, interner)
-            };
-            (key.clone(), transformed_value)
-        })
+        .zip(transformed_values)
+        .map(|(&(key, _), value)| (interner.store_hash_key(key.text), value))
         .collect();
-    let pairs: Vec<(Key, Node)> = transformed_owned
-        .into_iter()
-        .map(|(key, value)| (interner.store_hash_key(&key), value))
-        .collect();
-    Node::Hash(pairs)
+    arena.alloc(NodeData::Hash { pairs: out_pairs })
 }
 
-fn count_keys_in_item(item: &Node, counts: &mut std::collections::HashMap<usize, usize>) {
-    match item {
-        Node::Hash(pairs) => {
+fn count_keys_in_item(arena: &AstArena, item: NodeId, counts: &mut FastMap<usize, usize>) {
+    match arena.get(item) {
+        NodeData::Hash { pairs } => {
             for (key, _) in pairs {
                 *counts.entry(key.id).or_insert(0) += 1;
             }
         }
-        Node::Array { items } => {
-            for nested in items {
-                count_keys_in_item(nested, counts);
+        NodeData::Array { items } => {
+            for &nested in items {
+                count_keys_in_item(arena, nested, counts);
             }
         }
         _ => {}
     }
 }
 
-fn flatten_sequence(items: &[Node], input: &str, interner: &mut Interner) -> Node {
+fn flatten_sequence(
+    items: &[NodeId],
+    input: &str,
+    arena: &mut AstArena,
+    interner: &mut Interner,
+) -> NodeId {
     if items.is_empty() {
-        return store_array_node(&[]);
+        return store_array_node(arena, &[]);
     }
     if items
         .iter()
-        .any(|item| matches!(item, Node::Array { .. } | Node::Nil))
+        .any(|&item| matches!(arena.get(item), NodeData::Array { .. } | NodeData::Nil))
     {
-        return fold_sequence_ruby(items, input, interner);
+        return fold_sequence_ruby(items, input, arena, interner);
     }
     if items.len() == 1 {
-        if matches!(items[0], Node::Hash(_)) {
-            return store_array_node(items);
+        if matches!(arena.get(items[0]), NodeData::Hash { .. }) {
+            return store_array_node(arena, items);
         }
-        return items[0].clone();
+        return items[0];
     }
 
-    let mut key_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for item in items {
-        count_keys_in_item(item, &mut key_counts);
+    let mut key_counts: FastMap<usize, usize> = FastMap::default();
+    for &item in items {
+        count_keys_in_item(arena, item, &mut key_counts);
     }
     let has_repetition = key_counts.values().any(|&count| count > 1);
     if has_repetition {
-        let mut flat_items: Vec<Node> = Vec::new();
-        for item in items {
-            match item {
-                Node::Array { items: nested } => flat_items.extend(nested.iter().cloned()),
-                other => flat_items.push(other.clone()),
+        let mut flat_items: Vec<NodeId> = Vec::new();
+        for &item in items {
+            match arena.get(item).clone() {
+                NodeData::Array { items: nested } => flat_items.extend(nested),
+                _ => flat_items.push(item),
             }
         }
-        return store_array_node(&flat_items);
+        return store_array_node(arena, &flat_items);
     }
 
-    let mut merged_hash: Vec<(Key, Node)> = Vec::new();
+    let mut merged_hash: Vec<(Key, NodeId)> = Vec::new();
     let mut string_parts: Vec<String> = Vec::new();
     let mut first_input_offset: Option<usize> = None;
     let mut next_expected: Option<usize> = None;
@@ -947,191 +1691,227 @@ fn flatten_sequence(items: &[Node], input: &str, interner: &mut Interner) -> Nod
     let mut hash_count = 0usize;
     let mut total_items = 0usize;
 
-    for item in items {
-        match item {
-            Node::Hash(pairs) => {
+    for &item in items {
+        match arena.get(item).clone() {
+            NodeData::Hash { pairs } => {
                 for (key, value) in pairs {
                     if let Some(position) = merged_hash
                         .iter()
                         .position(|(existing, _)| existing.id == key.id)
                     {
-                        merged_hash[position] = (key.clone(), value.clone());
+                        merged_hash[position] = (key, value);
                     } else {
-                        merged_hash.push((key.clone(), value.clone()));
+                        merged_hash.push((key, value));
                     }
                 }
                 hash_count += 1;
                 total_items += 1;
             }
-            Node::InputRef { offset, length } => {
+            NodeData::InputRef { offset, length } => {
                 if first_input_offset.is_none() {
-                    first_input_offset = Some(*offset);
+                    first_input_offset = Some(offset);
                 }
-                if next_expected.is_some_and(|expected| expected != *offset) {
+                if next_expected.is_some_and(|expected| expected != offset) {
                     contiguous = false;
                 }
                 next_expected = Some(offset + length);
-                if let Some(text) = input.get(*offset..*offset + *length) {
+                if let Some(text) = input.get(offset..offset + length) {
                     string_parts.push(text.to_string());
                 }
                 total_items += 1;
             }
-            Node::Str(text) => {
+            NodeData::Str(text) => {
                 if !text.starts_with(':') {
-                    string_parts.push(text.clone());
+                    string_parts.push(text);
                 }
                 total_items += 1;
             }
-            Node::Array { .. } => {}
-            Node::Nil => {}
+            NodeData::Array { .. } => {}
+            NodeData::Nil => {}
         }
     }
 
     if hash_count == total_items && hash_count > 1 {
-        if let Some(first_key) = get_single_key(&items[0]) {
+        if let Some(first_key) = get_single_key(arena, items[0]) {
             let all_same_key = items
                 .iter()
-                .all(|item| get_single_key(item) == Some(first_key));
+                .all(|&item| get_single_key(arena, item) == Some(first_key));
             if all_same_key {
-                return store_array_node(items);
+                return store_array_node(arena, items);
             }
         }
     }
 
     if !merged_hash.is_empty() {
-        return Node::Hash(merged_hash);
+        return arena.alloc(NodeData::Hash { pairs: merged_hash });
     }
 
     if !string_parts.is_empty() {
-        return join_string_parts(&string_parts, first_input_offset, contiguous, interner);
+        return join_string_parts(
+            arena,
+            interner,
+            &string_parts,
+            first_input_offset,
+            contiguous,
+        );
     }
 
     if total_items == 0 {
-        return store_array_node(&[]);
+        return store_array_node(arena, &[]);
     }
 
     if items.len() == 1 {
-        items[0].clone()
+        items[0]
     } else {
-        store_array_node(items)
+        store_array_node(arena, items)
     }
 }
 
-fn fold_sequence_ruby(items: &[Node], input: &str, interner: &mut Interner) -> Node {
-    let mut acc: Option<Node> = None;
-    for item in items {
-        if matches!(item, Node::Nil) {
+fn fold_sequence_ruby(
+    items: &[NodeId],
+    input: &str,
+    arena: &mut AstArena,
+    interner: &mut Interner,
+) -> NodeId {
+    let mut acc: Option<NodeId> = None;
+    for &item in items {
+        if matches!(arena.get(item), NodeData::Nil) {
             continue;
         }
-        if matches!(item, Node::Array { items } if items.is_empty()) {
+        if matches!(arena.get(item), NodeData::Array { items } if items.is_empty()) {
             continue;
         }
         acc = Some(match acc {
-            None => item.clone(),
-            Some(left) => merge_fold_ruby(left, item.clone(), input, interner),
+            None => item,
+            Some(left) => merge_fold_ruby(left, item, input, arena, interner),
         });
     }
     match acc {
         Some(node) => node,
-        None => interner.intern_string(""),
+        None => interner.intern_string(arena, ""),
     }
 }
 
-fn is_stringlike(node: &Node) -> bool {
-    match node {
-        Node::InputRef { .. } => true,
-        Node::Str(text) => !text.starts_with(':'),
+fn is_stringlike_data(data: &NodeData) -> bool {
+    match data {
+        NodeData::InputRef { .. } => true,
+        NodeData::Str(text) => !text.starts_with(':'),
         _ => false,
     }
 }
 
-fn stringlike_text(node: &Node, input: &str) -> (String, Option<usize>) {
-    match node {
-        Node::InputRef { offset, length } => {
+fn stringlike_data_text(data: &NodeData, input: &str) -> (String, Option<usize>) {
+    match data {
+        NodeData::InputRef { offset, length } => {
             let text = input
                 .get(*offset..*offset + *length)
                 .unwrap_or("")
                 .to_string();
             (text, Some(*offset))
         }
-        Node::Str(text) => (text.clone(), None),
+        NodeData::Str(text) => (text.clone(), None),
         _ => (String::new(), None),
     }
 }
 
-fn merge_hash_pairs(left: &[(Key, Node)], right: &[(Key, Node)]) -> Vec<(Key, Node)> {
-    let mut merged: Vec<(Key, Node)> = left.to_vec();
-    for (key, value) in right {
+fn merge_hash_pairs(left: &[(Key, NodeId)], right: &[(Key, NodeId)]) -> Vec<(Key, NodeId)> {
+    let mut merged: Vec<(Key, NodeId)> = left.to_vec();
+    for &(key, value) in right {
         if let Some(position) = merged
             .iter()
             .position(|(existing, _)| existing.id == key.id)
         {
-            merged[position] = (key.clone(), value.clone());
+            merged[position] = (key, value);
         } else {
-            merged.push((key.clone(), value.clone()));
+            merged.push((key, value));
         }
     }
     merged
 }
 
-fn merge_fold_ruby(left: Node, right: Node, input: &str, interner: &mut Interner) -> Node {
-    match (&left, &right) {
-        (Node::Hash(left_pairs), Node::Hash(right_pairs)) => {
-            Node::Hash(merge_hash_pairs(left_pairs, right_pairs))
+fn merge_fold_ruby(
+    left: NodeId,
+    right: NodeId,
+    input: &str,
+    arena: &mut AstArena,
+    interner: &mut Interner,
+) -> NodeId {
+    let left_data = arena.get(left).clone();
+    let right_data = arena.get(right).clone();
+    match (left_data, right_data) {
+        (NodeData::Hash { pairs: left_pairs }, NodeData::Hash { pairs: right_pairs }) => arena
+            .alloc(NodeData::Hash {
+                pairs: merge_hash_pairs(&left_pairs, &right_pairs),
+            }),
+        (
+            NodeData::Array {
+                items: mut left_items,
+            },
+            NodeData::Array { items: right_items },
+        ) => {
+            left_items.extend(right_items);
+            arena.alloc(NodeData::Array { items: left_items })
         }
-        (Node::Array { items: left_items }, Node::Array { items: right_items }) => {
-            let mut out = left_items.clone();
-            out.extend(right_items.iter().cloned());
-            Node::Array { items: out }
+        (NodeData::Hash { pairs: left_pairs }, NodeData::Array { items: right_items }) => {
+            let mut out = Vec::with_capacity(right_items.len() + 1);
+            out.push(arena.alloc(NodeData::Hash { pairs: left_pairs }));
+            out.extend(right_items);
+            arena.alloc(NodeData::Array { items: out })
         }
-        (Node::Hash(_), Node::Array { items: right_items }) => {
-            let mut out = vec![left.clone()];
-            out.extend(right_items.iter().cloned());
-            Node::Array { items: out }
+        (NodeData::Array { items: left_items }, NodeData::Hash { pairs: right_pairs }) => {
+            let mut out = left_items;
+            out.push(arena.alloc(NodeData::Hash { pairs: right_pairs }));
+            arena.alloc(NodeData::Array { items: out })
         }
-        (Node::Array { items: left_items }, Node::Hash(_)) => {
-            let mut out = left_items.clone();
-            out.push(right.clone());
-            Node::Array { items: out }
-        }
-        (Node::Hash(_) | Node::Array { .. }, other) if is_stringlike(other) => left.clone(),
-        (other, Node::Hash(_) | Node::Array { .. }) if is_stringlike(other) => right,
-        (left_node, right_node) if is_stringlike(left_node) && is_stringlike(right_node) => {
-            let left_has_offset = matches!(left_node, Node::InputRef { .. });
-            let right_has_offset = matches!(right_node, Node::InputRef { .. });
-            match (left_has_offset, right_has_offset) {
-                (true, true) => {
-                    let (left_text, left_offset) = stringlike_text(left_node, input);
-                    let (right_text, _) = stringlike_text(right_node, input);
-                    let joined = format!("{left_text}{right_text}");
-                    let contiguous = match (left_node, right_node) {
-                        (
-                            Node::InputRef { offset, length },
-                            Node::InputRef {
-                                offset: right_offset,
-                                ..
-                            },
-                        ) => offset + length == *right_offset,
-                        _ => false,
-                    };
-                    if contiguous {
-                        interner.intern_string_with_offset(&joined, left_offset.unwrap_or(0))
-                    } else {
-                        interner.intern_string(&joined)
-                    }
-                }
-                (true, false) => left.clone(),
-                (false, true) => right,
-                (false, false) => {
-                    let (left_text, _) = stringlike_text(left_node, input);
-                    let (right_text, _) = stringlike_text(right_node, input);
-                    interner.intern_string(&format!("{left_text}{right_text}"))
-                }
+        (left_data, right_data) => {
+            let left_is_container =
+                matches!(&left_data, NodeData::Hash { .. } | NodeData::Array { .. });
+            let right_is_container =
+                matches!(&right_data, NodeData::Hash { .. } | NodeData::Array { .. });
+            let left_stringlike = is_stringlike_data(&left_data);
+            let right_stringlike = is_stringlike_data(&right_data);
+            if left_is_container && right_stringlike {
+                return left;
             }
+            if left_stringlike && right_is_container {
+                return right;
+            }
+            if left_stringlike && right_stringlike {
+                let (left_text, _) = stringlike_data_text(&left_data, input);
+                let (right_text, _) = stringlike_data_text(&right_data, input);
+                let left_ref = match &left_data {
+                    NodeData::InputRef { offset, length } => Some((*offset, *length)),
+                    _ => None,
+                };
+                let right_ref = match &right_data {
+                    NodeData::InputRef { offset, length } => Some((*offset, *length)),
+                    _ => None,
+                };
+                return match (left_ref, right_ref) {
+                    (Some((left_offset, left_length)), Some((right_offset, _))) => {
+                        let joined = format!("{left_text}{right_text}");
+                        if left_offset + left_length == right_offset {
+                            interner.intern_string_with_offset(arena, &joined, left_offset)
+                        } else {
+                            interner.intern_string(arena, &joined)
+                        }
+                    }
+                    (Some(_), None) => left,
+                    (None, Some(_)) => right,
+                    (None, None) => {
+                        let joined = format!("{left_text}{right_text}");
+                        interner.intern_string(arena, &joined)
+                    }
+                };
+            }
+            if left_is_container {
+                return left;
+            }
+            if right_is_container {
+                return right;
+            }
+            right
         }
-        (Node::Hash(_) | Node::Array { .. }, _) => left.clone(),
-        (_, Node::Hash(_) | Node::Array { .. }) => right,
-        _ => right,
     }
 }
 
@@ -1147,9 +1927,15 @@ struct Leaf {
     capture: String,
 }
 
-fn collect_leaves(node: &Node, input: &str, path: &mut Vec<String>, out: &mut Vec<Leaf>) {
-    match node {
-        Node::InputRef { offset, length } => {
+fn collect_leaves(
+    arena: &AstArena,
+    node: NodeId,
+    input: &str,
+    path: &mut Vec<String>,
+    out: &mut Vec<Leaf>,
+) {
+    match arena.get(node) {
+        NodeData::InputRef { offset, length } => {
             let value_len = input.get(*offset..*offset + *length).map_or(0, str::len);
             let capture = path.last().cloned().unwrap_or_default();
             out.push(Leaf {
@@ -1159,24 +1945,24 @@ fn collect_leaves(node: &Node, input: &str, path: &mut Vec<String>, out: &mut Ve
                 capture,
             });
         }
-        Node::Array { items } => {
-            for item in items {
-                collect_leaves(item, input, path, out);
+        NodeData::Array { items } => {
+            for &item in items {
+                collect_leaves(arena, item, input, path, out);
             }
         }
-        Node::Hash(pairs) => {
-            let mut map: std::collections::BTreeMap<&str, &Node> =
+        NodeData::Hash { pairs } => {
+            let mut map: std::collections::BTreeMap<&str, NodeId> =
                 std::collections::BTreeMap::new();
             for (key, value) in pairs {
-                map.insert(key.text.as_str(), value);
+                map.insert(key.text, *value);
             }
             for (key, value) in map {
                 path.push(key.to_string());
-                collect_leaves(value, input, path, out);
+                collect_leaves(arena, value, input, path, out);
                 path.pop();
             }
         }
-        Node::Nil | Node::Str(_) => {}
+        NodeData::Nil | NodeData::Str(_) => {}
     }
 }
 
@@ -1470,8 +2256,9 @@ fn tokenize_region(
     stack: &mut Vec<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<WorkToken>, Error> {
-    let mut parser = Parser::new(input, entry.atoms);
+    let mut parser = Parser::new(input, entry.atoms, entry.memo);
     let raw = parser.parse(entry.root)?;
+    let mut arena = parser.arena;
     let mut interner = parser.interner;
     let Some(raw) = raw else {
         return Err(Error::unsupported(
@@ -1482,10 +2269,10 @@ fn tokenize_region(
             ),
         ));
     };
-    let transformed = to_parslet_compatible(&raw, input, &mut interner);
+    let transformed = to_parslet_compatible(raw, input, &mut arena, &mut interner);
     let mut leaves = Vec::new();
     let mut path = Vec::new();
-    collect_leaves(&transformed, input, &mut path, &mut leaves);
+    collect_leaves(&arena, transformed, input, &mut path, &mut leaves);
     let accepted = resolve_overlaps(&mut leaves, input, diagnostics, base_offset);
 
     let mut work: Vec<WorkToken> = Vec::new();
@@ -1660,6 +2447,7 @@ struct EntrySpec {
     name: &'static str,
     root: usize,
     atoms: &'static [Atom],
+    memo: &'static [u8],
 }
 
 #[derive(Clone, Copy)]
