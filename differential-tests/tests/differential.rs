@@ -340,16 +340,79 @@ fn embedded_depth_limit_matches_interpreter() {
 fn generated_code_has_explicit_unsupported_error_contract() {
     // A grammar outside the subset fails generation with `Unsupported`
     // rather than emitting approximate matcher code.
-    let request = load_request(
-        &fixture_grammar("unixconfig"),
-        &fixture_classification("unixconfig"),
-        Some("unixconfig"),
-        None,
-        false,
-    )
-    .expect("load unixconfig");
-    let error = generate(&request).expect_err("Lookbehind unsupported");
+    let grammar_text =
+        std::fs::read_to_string(fixture_grammar("plaintext")).expect("read plaintext grammar");
+    let mut parg: Value = serde_json::from_str(&grammar_text).expect("parse grammar");
+    parg["entries"]["main"]["grammar"]["atoms"]
+        .as_array_mut()
+        .expect("atoms")
+        .push(serde_json::json!({
+            "LazyRepetition": {
+                "atom": 0,
+                "min": 0,
+                "max": null,
+                "tag": "Repetition"
+            }
+        }));
+    let checksum = semalume_codegen::canonical::checksum(&parg, &["checksum", "byte_checksum"]);
+    parg["checksum"] = Value::String(checksum);
+    let grammar_json = serde_json::to_string(&parg).expect("serialize parg");
+    let classification_text = std::fs::read_to_string(fixture_classification("plaintext"))
+        .expect("read plaintext classification");
+    let mut classification: Value = serde_json::from_str(&classification_text).expect("json");
+    classification["grammar"]["checksum"] = parg["checksum"].clone();
+    let classification_json = finalize_classification(classification);
+    let request = CodegenRequest {
+        main_language: "plaintext".to_string(),
+        languages: vec![LanguageSource {
+            language: "plaintext".to_string(),
+            grammar_json,
+            classification_json,
+        }],
+    };
+    let error = generate(&request).expect_err("LazyRepetition unsupported");
     let text = error.to_string();
     assert!(text.contains("Unsupported"));
-    assert!(text.contains("Lookbehind"));
+    assert!(text.contains("LazyRepetition"));
+}
+
+#[test]
+fn lookbehind_fixture_matches_interpreter() {
+    let request = fixture_request("unixconfig", false);
+    let source = generate(&request).expect("generate unixconfig");
+    let binary = compile_generated("unixconfig", &source);
+    let lexicon = fixture_lexicon("unixconfig", false);
+    for input in [
+        "# comment\nkey = value\n",
+        "key: 1\n",
+        "[section]\nvalue = 42\n",
+        "\n\n",
+    ] {
+        let generated = run_generated(&binary, "unixconfig", input);
+        let interpreter = lexicon
+            .tokenize("unixconfig", None, input)
+            .expect("interpreter tokenize");
+        if generated.status.success() {
+            let generated_json = String::from_utf8(generated.stdout)
+                .expect("utf8")
+                .trim_end()
+                .to_string();
+            assert_eq!(
+                interpreter.canonical_json(),
+                generated_json,
+                "unixconfig mismatch on input {input:?}"
+            );
+        } else {
+            assert_eq!(generated.status.code(), Some(2));
+            let stderr = String::from_utf8_lossy(&generated.stderr);
+            assert!(stderr.contains("parse-recovery"), "{stderr}");
+            assert!(
+                interpreter
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "parse-recovery"),
+                "unexpected fallback on input {input:?}"
+            );
+        }
+    }
 }

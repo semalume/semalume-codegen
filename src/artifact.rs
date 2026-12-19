@@ -241,14 +241,17 @@ fn parse_parg(value: Value) -> Result<PargDocument, CodegenError> {
         .as_object()
         .ok_or_else(|| CodegenError::invalid("PARG artifact is not a JSON object"))?;
 
+    // `preprocess` and `tables` feed PARG *bindings* (parse_and_bind); the
+    // tokenization pipeline (`semalume-rs::Lexicon::tokenize`) never consults
+    // them, so non-empty sections are carried through the envelope checks
+    // without affecting the compiled tokenizer. Recovery resync grammars are
+    // still rejected explicitly below.
     for field in ["preprocess", "tables"] {
         if let Some(entry) = object.get(field) {
-            let empty = entry.is_null() || entry.as_object().is_some_and(|map| map.is_empty());
-            if !empty {
-                return Err(CodegenError::unsupported(
-                    field,
-                    format!("non-empty PARG `{field}` section is outside the generated subset"),
-                ));
+            if !(entry.is_null() || entry.is_object()) {
+                return Err(CodegenError::invalid(format!(
+                    "PARG `{field}` section is not a JSON object"
+                )));
             }
         }
     }
@@ -288,15 +291,14 @@ fn parse_parg(value: Value) -> Result<PargDocument, CodegenError> {
                 ));
             }
         }
+        // Entry-level PARG bindings are metadata for `parse_and_bind`; the
+        // tokenizer compiles the classification bindings instead. Accept any
+        // well-formed value so artifacts carrying them still tokenize.
         if let Some(extra) = entry_object.get("bindings") {
-            let empty = extra.is_null()
-                || extra.as_array().is_some_and(|items| items.is_empty())
-                || extra.as_object().is_some_and(|map| map.is_empty());
-            if !empty {
-                return Err(CodegenError::unsupported(
-                    "parg-bindings",
-                    format!("entry {name:?} carries non-empty PARG bindings"),
-                ));
+            if !(extra.is_null() || extra.is_array() || extra.is_object()) {
+                return Err(CodegenError::invalid(format!(
+                    "entry {name:?} bindings field has an unsupported JSON type"
+                )));
             }
         }
         for key in entry_object.keys() {

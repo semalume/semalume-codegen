@@ -87,16 +87,39 @@ fn embedded_language_closure_is_resolved_from_sibling_directories() {
 
 #[test]
 fn unsupported_atom_is_reported_not_compiled() {
-    let request = support::fixture_request("unixconfig", false);
-    let error = generate(&request).expect_err("Lookbehind is outside the subset");
+    let (mut parg, mut classification) = read_fixture_pair("plaintext");
+    parg["entries"]["main"]["grammar"]["atoms"]
+        .as_array_mut()
+        .expect("atoms")
+        .push(serde_json::json!({
+            "LazyRepetition": {
+                "atom": 0,
+                "min": 0,
+                "max": null,
+                "tag": "Repetition"
+            }
+        }));
+    let grammar_json = finalize_parg(&mut parg);
+    classification["grammar"]["checksum"] = parg["checksum"].clone();
+    let classification_json = finalize_classification(&mut classification);
+    let error = generate(&request_for("plaintext", grammar_json, classification_json))
+        .expect_err("LazyRepetition is outside the subset");
     match error {
         CodegenError::Unsupported { construct, detail } => {
-            assert_eq!(construct, "Lookbehind");
-            assert!(detail.contains("language unixconfig"));
+            assert_eq!(construct, "LazyRepetition");
+            assert!(detail.contains("language plaintext"));
             assert!(detail.contains("atom 3"));
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
+}
+
+#[test]
+fn lookbehind_fixture_is_supported() {
+    let request = support::fixture_request("unixconfig", false);
+    let source = generate(&request).expect("Lookbehind is supported");
+    assert!(source.contains("Atom::LookbehindRegex"));
+    assert!(source.contains("positive: false"));
 }
 
 #[test]
@@ -128,18 +151,38 @@ fn unsupported_regex_pattern_is_reported() {
 }
 
 #[test]
-fn unsupported_preprocess_section_is_reported() {
+fn preprocess_tables_and_entry_bindings_are_accepted() {
     let (mut parg, mut classification) = read_fixture_pair("plaintext");
-    parg["preprocess"] = serde_json::json!({"normalize": true});
+    parg["preprocess"] = serde_json::json!({
+        "normalize": [{"op": "const_map", "from": "a", "to": "b"}]
+    });
+    parg["tables"] = serde_json::json!({
+        "keywords": {"rows": [{"name": "if", "role": "keyword"}]}
+    });
+    parg["entries"]["main"]["bindings"] = serde_json::json!([
+        {"capture": "document_text", "path": "", "type": "string"}
+    ]);
+    let grammar_json = finalize_parg(&mut parg);
+    classification["grammar"]["checksum"] = parg["checksum"].clone();
+    let classification_json = finalize_classification(&mut classification);
+    let source = generate(&request_for("plaintext", grammar_json, classification_json))
+        .expect("preprocess/tables/bindings are tolerated by the tokenizer");
+    assert!(source.contains("pub fn tokenize(input: &str)"));
+}
+
+#[test]
+fn unsupported_resync_is_reported() {
+    let (mut parg, mut classification) = read_fixture_pair("plaintext");
+    parg["entries"]["main"]["resync"] = serde_json::json!({"grammar": {"atoms": [], "root": 0}});
     let grammar_json = finalize_parg(&mut parg);
     classification["grammar"]["checksum"] = parg["checksum"].clone();
     let classification_json = finalize_classification(&mut classification);
     let error = generate(&request_for("plaintext", grammar_json, classification_json))
-        .expect_err("preprocess must be rejected");
+        .expect_err("recovery resync must be rejected");
     match error {
         CodegenError::Unsupported { construct, detail } => {
-            assert_eq!(construct, "preprocess");
-            assert!(detail.contains("preprocess"));
+            assert_eq!(construct, "resync");
+            assert!(detail.contains("resync"));
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
