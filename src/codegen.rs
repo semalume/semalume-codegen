@@ -462,10 +462,10 @@ fn dependence_closure(
             | CompiledAtom::Lookahead { atom, .. }
             | CompiledAtom::Ignore { atom }
             | CompiledAtom::Capture { atom, .. }
-            | CompiledAtom::Scope { atom } => {
-                if *atom < count {
-                    parents[*atom].push(index);
-                }
+            | CompiledAtom::Scope { atom }
+                if *atom < count =>
+            {
+                parents[*atom].push(index);
             }
             _ => {}
         }
