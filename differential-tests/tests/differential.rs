@@ -1,12 +1,14 @@
-//! Live differential tests: generated Rust source vs the `semalume` interpreter
-//! on the checked-in acceptance corpus and synthetic binding/embedded cases.
+//! Live differential tests: canonical compiled plans executed by the
+//! `semalume` shared runtime vs the `semalume` interpreter on the checked-in
+//! acceptance corpus and synthetic binding/embedded cases.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 
+use semalume::compiled::CompiledPlan;
 use semalume::Lexicon;
-use semalume_codegen::{generate, load_request, CodegenRequest, LanguageSource};
+use semalume_codegen::{
+    canonical, generate, load_request, CodegenError, CodegenRequest, LanguageSource,
+};
 use serde_json::Value;
 
 fn codegen_root() -> PathBuf {
@@ -67,84 +69,9 @@ fn fixture_lexicon(language: &str, include_embedded: bool) -> Lexicon {
     lexicon
 }
 
-fn compile_generated(tag: &str, source: &str) -> PathBuf {
-    let root = std::env::var("CARGO_TARGET_TMPDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir().join("semalume-codegen-differential"))
-        .join(tag);
-    std::fs::create_dir_all(&root).expect("create temp build dir");
-    let generated = root.join("generated.rs");
-    let driver = root.join("driver.rs");
-    let binary = root.join("driver");
-    std::fs::write(&generated, source).expect("write generated source");
-    std::fs::write(
-        &driver,
-        "\
-#[path = \"generated.rs\"]
-mod generated;
-
-use std::io::Read;
-
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let language = args.get(1).map(String::as_str).unwrap_or(\"\");
-    let entry = args.get(2).filter(|value| !value.is_empty()).map(String::as_str);
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).expect(\"read stdin\");
-    match generated::tokenize_language(language, entry, &input) {
-        Ok(stream) => println!(\"{}\", stream.to_json()),
-        Err(error) => {
-            eprintln!(\"UNSUPPORTED:{error:?}\");
-            std::process::exit(2);
-        }
-    }
-}
-",
-    )
-    .expect("write driver");
-    let rustc = std::env::var("RUSTC")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            if let Ok(cargo) = std::env::var("CARGO") {
-                let candidate = Path::new(&cargo).with_file_name("rustc");
-                if candidate.exists() {
-                    return candidate.to_string_lossy().into_owned();
-                }
-            }
-            "rustc".to_string()
-        });
-    let output = Command::new(rustc)
-        .arg("--edition=2021")
-        .arg(&driver)
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .expect("invoke rustc");
-    assert!(
-        output.status.success(),
-        "rustc failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    binary
-}
-
-fn run_generated(binary: &Path, language: &str, input: &str) -> std::process::Output {
-    let mut child = Command::new(binary)
-        .arg(language)
-        .arg("")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn generated driver");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(input.as_bytes())
-        .expect("write input");
-    child.wait_with_output().expect("wait generated driver")
+fn compile_plan(request: &CodegenRequest) -> CompiledPlan {
+    let source = generate(request).expect("generate plan");
+    CompiledPlan::from_json(&source).expect("parse compiled plan")
 }
 
 fn load_corpus(language: &str) -> Value {
@@ -163,12 +90,49 @@ fn finalize_classification(mut classification: Value) -> String {
     serde_json::to_string(&classification).expect("serialize classification")
 }
 
+fn assert_same_spans_and_diagnostics(compiled: &str, interpreter: &str, expected_code: &str) {
+    let compiled_value: Value = serde_json::from_str(compiled).expect("compiled stream JSON");
+    let interpreter_value: Value =
+        serde_json::from_str(interpreter).expect("interpreter stream JSON");
+    assert!(
+        compiled.contains(expected_code),
+        "compiled stream missing {expected_code}: {compiled}"
+    );
+    assert!(
+        interpreter.contains(expected_code),
+        "interpreter stream missing {expected_code}: {interpreter}"
+    );
+    let compiled_codes: Vec<&str> = compiled_value["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter_map(|diagnostic| diagnostic["code"].as_str())
+        .collect();
+    let interpreter_codes: Vec<&str> = interpreter_value["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter_map(|diagnostic| diagnostic["code"].as_str())
+        .collect();
+    assert_eq!(compiled_codes, interpreter_codes);
+    let compiled_tokens = compiled_value["tokens"].as_array().expect("tokens");
+    let interpreter_tokens = interpreter_value["tokens"].as_array().expect("tokens");
+    assert_eq!(compiled_tokens.len(), interpreter_tokens.len());
+    for (compiled_token, interpreter_token) in compiled_tokens.iter().zip(interpreter_tokens) {
+        for field in ["offset", "length", "line", "column", "language"] {
+            assert_eq!(
+                compiled_token[field], interpreter_token[field],
+                "token field {field} differs: {compiled_token} vs {interpreter_token}"
+            );
+        }
+    }
+}
+
 #[test]
 fn byte_identical_streams_on_corpus_for_all_fixture_languages() {
     for language in ["plaintext", "diff", "json", "http"] {
         let request = fixture_request(language, true);
-        let source = generate(&request).expect("generate");
-        let binary = compile_generated(language, &source);
+        let plan = compile_plan(&request);
         let lexicon = fixture_lexicon(language, true);
         let corpus = load_corpus(language);
         let mut accepted = 0usize;
@@ -177,37 +141,27 @@ fn byte_identical_streams_on_corpus_for_all_fixture_languages() {
             let name = case["name"].as_str().expect("name");
             let input = case["input"].as_str().expect("input");
             let expect = &case["expect"];
-            let generated = run_generated(&binary, language, input);
             if expect["ok"].as_bool() == Some(true) {
-                assert!(
-                    generated.status.success(),
-                    "{language}/{name}: generated driver failed: {}",
-                    String::from_utf8_lossy(&generated.stderr)
-                );
-                let generated_json = String::from_utf8(generated.stdout)
-                    .expect("utf8")
-                    .trim_end()
-                    .to_string();
-                let interpreter = lexicon
+                let stream = plan
                     .tokenize(language, None, input)
-                    .expect("interpreter tokenize")
-                    .canonical_json();
+                    .unwrap_or_else(|error| {
+                        panic!("{language}/{name}: compiled plan failed: {error}")
+                    });
+                let expected = canonical::canonical_json(&expect["stream"]);
                 assert_eq!(
-                    interpreter, generated_json,
+                    expected,
+                    stream.to_json(),
                     "{language}/{name}: byte mismatch on input {input:?}"
                 );
                 accepted += 1;
             } else {
-                assert_eq!(
-                    generated.status.code(),
-                    Some(2),
-                    "{language}/{name}: expected explicit Unsupported fallback"
-                );
-                let stderr = String::from_utf8_lossy(&generated.stderr);
+                let error = plan
+                    .tokenize(language, None, input)
+                    .expect_err("expected explicit Unsupported fallback");
+                let text = error.to_string();
                 assert!(
-                    stderr.contains("Unsupported")
-                        && stderr.contains("construct: \"parse-recovery\""),
-                    "{language}/{name}: unexpected stderr {stderr}"
+                    text.contains("unsupported construct") && text.contains("parse-recovery"),
+                    "{language}/{name}: unexpected error {text}"
                 );
                 // Malformed inputs fall back to the interpreter; prove the
                 // interpreter still has an answer for every fallback case.
@@ -259,42 +213,35 @@ fn path_binding_precedence_and_modifier_normalization_match_interpreter() {
             classification_json,
         }],
     };
-    let source = generate(&request).expect("generate");
-    let binary = compile_generated("path_binding", &source);
+    let plan = compile_plan(&request);
     for input in ["", "abc", "hello\nworld"] {
-        let generated = run_generated(&binary, "plaintext", input);
-        assert!(generated.status.success());
-        let generated_json = String::from_utf8(generated.stdout)
-            .expect("utf8")
-            .trim_end()
-            .to_string();
+        let compiled = plan
+            .tokenize("plaintext", None, input)
+            .expect("compiled tokenize")
+            .to_json();
         let interpreter = lexicon
             .tokenize("plaintext", None, input)
             .expect("interpreter")
             .canonical_json();
-        assert_eq!(generated_json, interpreter, "input {input:?}");
+        assert_eq!(compiled, interpreter, "input {input:?}");
     }
 }
 
 #[test]
 fn missing_embedded_language_fallback_matches_interpreter() {
     let request = fixture_request("http", false);
-    let source = generate(&request).expect("generate");
-    let binary = compile_generated("missing_embedded", &source);
+    let plan = compile_plan(&request);
     let lexicon = fixture_lexicon("http", false);
     let input = "POST /api HTTP/1.1\nContent-Type: application/json\n\n{\"a\": 1}";
-    let generated = run_generated(&binary, "http", input);
-    assert!(generated.status.success());
-    let generated_json = String::from_utf8(generated.stdout)
-        .expect("utf8")
-        .trim_end()
-        .to_string();
+    let compiled = plan
+        .tokenize("http", None, input)
+        .expect("compiled tokenize")
+        .to_json();
     let interpreter = lexicon
         .tokenize("http", None, input)
         .expect("interpreter")
         .canonical_json();
-    assert_eq!(generated_json, interpreter);
-    assert!(generated_json.contains("embedded-language-missing"));
+    assert_same_spans_and_diagnostics(&compiled, &interpreter, "embedded-language-missing");
 }
 
 #[test]
@@ -319,27 +266,23 @@ fn embedded_depth_limit_matches_interpreter() {
             classification_json,
         }],
     };
-    let source = generate(&request).expect("generate");
-    let binary = compile_generated("depth_limit", &source);
+    let plan = compile_plan(&request);
     let input = "POST /api HTTP/1.1\nContent-Type: application/json\n\n{\"a\": 1}";
-    let generated = run_generated(&binary, "http", input);
-    assert!(generated.status.success());
-    let generated_json = String::from_utf8(generated.stdout)
-        .expect("utf8")
-        .trim_end()
-        .to_string();
+    let compiled = plan
+        .tokenize("http", None, input)
+        .expect("compiled tokenize")
+        .to_json();
     let interpreter = lexicon
         .tokenize("http", None, input)
         .expect("interpreter")
         .canonical_json();
-    assert_eq!(generated_json, interpreter);
-    assert!(generated_json.contains("embedded-depth-limit"));
+    assert_same_spans_and_diagnostics(&compiled, &interpreter, "embedded-depth-limit");
 }
 
 #[test]
 fn generated_code_has_explicit_unsupported_error_contract() {
     // A grammar outside the subset fails generation with `Unsupported`
-    // rather than emitting approximate matcher code.
+    // rather than emitting an approximate plan.
     let grammar_text =
         std::fs::read_to_string(fixture_grammar("plaintext")).expect("read plaintext grammar");
     let mut parg: Value = serde_json::from_str(&grammar_text).expect("parse grammar");
@@ -347,11 +290,8 @@ fn generated_code_has_explicit_unsupported_error_contract() {
         .as_array_mut()
         .expect("atoms")
         .push(serde_json::json!({
-            "LazyRepetition": {
-                "atom": 0,
-                "min": 0,
-                "max": null,
-                "tag": "Repetition"
+            "Constant": {
+                "value": "x"
             }
         }));
     let checksum = semalume_codegen::canonical::checksum(&parg, &["checksum", "byte_checksum"]);
@@ -370,17 +310,17 @@ fn generated_code_has_explicit_unsupported_error_contract() {
             classification_json,
         }],
     };
-    let error = generate(&request).expect_err("LazyRepetition unsupported");
-    let text = error.to_string();
-    assert!(text.contains("Unsupported"));
-    assert!(text.contains("LazyRepetition"));
+    let error = generate(&request).expect_err("Constant unsupported");
+    assert!(matches!(
+        error,
+        CodegenError::Unsupported { ref construct, .. } if construct == "Constant"
+    ));
 }
 
 #[test]
 fn lookbehind_fixture_matches_interpreter() {
     let request = fixture_request("unixconfig", false);
-    let source = generate(&request).expect("generate unixconfig");
-    let binary = compile_generated("unixconfig", &source);
+    let plan = compile_plan(&request);
     let lexicon = fixture_lexicon("unixconfig", false);
     for input in [
         "# comment\nkey = value\n",
@@ -388,31 +328,28 @@ fn lookbehind_fixture_matches_interpreter() {
         "[section]\nvalue = 42\n",
         "\n\n",
     ] {
-        let generated = run_generated(&binary, "unixconfig", input);
         let interpreter = lexicon
             .tokenize("unixconfig", None, input)
             .expect("interpreter tokenize");
-        if generated.status.success() {
-            let generated_json = String::from_utf8(generated.stdout)
-                .expect("utf8")
-                .trim_end()
-                .to_string();
-            assert_eq!(
-                interpreter.canonical_json(),
-                generated_json,
-                "unixconfig mismatch on input {input:?}"
-            );
-        } else {
-            assert_eq!(generated.status.code(), Some(2));
-            let stderr = String::from_utf8_lossy(&generated.stderr);
-            assert!(stderr.contains("parse-recovery"), "{stderr}");
-            assert!(
-                interpreter
-                    .diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.code == "parse-recovery"),
-                "unexpected fallback on input {input:?}"
-            );
+        match plan.tokenize("unixconfig", None, input) {
+            Ok(stream) => {
+                assert_eq!(
+                    interpreter.canonical_json(),
+                    stream.to_json(),
+                    "unixconfig mismatch on input {input:?}"
+                );
+            }
+            Err(error) => {
+                let text = error.to_string();
+                assert!(text.contains("parse-recovery"), "{text}");
+                assert!(
+                    interpreter
+                        .diagnostics
+                        .iter()
+                        .any(|diagnostic| diagnostic.code == "parse-recovery"),
+                    "unexpected fallback on input {input:?}"
+                );
+            }
         }
     }
 }

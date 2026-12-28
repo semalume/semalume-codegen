@@ -1,29 +1,12 @@
-//! Generated-runtime benchmark (std-only, no test harness dependency).
+//! Plan-generation benchmark (std-only, no test harness dependency).
 //!
-//! Measures codegen cold generation, first-call ("cold start") generated
-//! tokenization, and steady-state generated tokenization on a synthetic JSON
-//! document. Run with `cargo bench --bench tokenize`.
-
-#[path = "../tests/fixtures/generated/json.rs"]
-mod generated_json;
+//! Measures canonical compiled-plan generation time and output size for the
+//! JSON fixture. Run with `cargo bench --bench tokenize`.
 
 use std::time::Instant;
 
 use semalume_codegen::{generate, load_request};
-
-fn make_document(entries: usize) -> String {
-    let mut out = String::from("{\n  \"items\": [");
-    for index in 0..entries {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&format!(
-            "{{\"id\": {index}, \"name\": \"item-{index}\", \"flags\": [true, false, null], \"score\": {index}.5}}"
-        ));
-    }
-    out.push_str("]\n}\n");
-    out
-}
+use serde_json::Value;
 
 fn main() {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -33,48 +16,34 @@ fn main() {
         .expect("load json request");
 
     let codegen_start = Instant::now();
-    let generated_source = generate(&request).expect("generate json");
+    let plan = generate(&request).expect("generate json plan");
     let codegen_time = codegen_start.elapsed();
 
-    let document = make_document(120);
-    let cold_start = Instant::now();
-    let first = generated_json::tokenize(&document).expect("first tokenize");
-    let cold_time = cold_start.elapsed();
+    let value: Value = serde_json::from_str(&plan).expect("plan is valid JSON");
+    assert_eq!(value["kind"], "semalume.compiled-plan");
+    assert_eq!(value["main_language"], "json");
+    assert_eq!(
+        value["checksum"],
+        semalume_codegen::canonical::checksum(&value, &["checksum"]),
+        "plan checksum must match canonical content"
+    );
 
     let iterations = 25u32;
     let steady_start = Instant::now();
-    let mut last_json = String::new();
+    let mut last = String::new();
     for _ in 0..iterations {
-        let stream = generated_json::tokenize(&document).expect("steady tokenize");
-        last_json = stream.to_json();
+        last = generate(&request).expect("steady generate");
     }
     let steady_total = steady_start.elapsed();
     let steady_average = steady_total / iterations;
-    assert_eq!(first.to_json(), last_json, "output must be deterministic");
-
-    // Correctness gate: total coverage and non-empty stream.
-    let mut cursor = 0usize;
-    for token in &first.tokens {
-        assert_eq!(token.offset, cursor, "tokens must cover the input");
-        cursor += token.length;
-    }
-    assert_eq!(
-        cursor,
-        document.len(),
-        "tokens must cover the complete input"
-    );
-    assert!(!first.tokens.is_empty());
+    assert_eq!(plan, last, "output must be deterministic");
 
     println!(
         "codegen generate (json): {codegen_time:?} ({} bytes)",
-        generated_source.len()
+        plan.len()
     );
     println!(
-        "generated cold start: {cold_time:?} ({} tokens)",
-        first.tokens.len()
-    );
-    println!(
-        "generated steady state: average {steady_average:?} over {iterations} runs ({} bytes/run)",
-        document.len()
+        "codegen steady state: average {steady_average:?} over {iterations} runs ({} bytes/run)",
+        plan.len()
     );
 }

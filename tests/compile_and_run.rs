@@ -1,151 +1,115 @@
 mod support;
 
-use std::process::Output;
-
 use serde_json::Value;
-use support::{compile_generated, fixture_request, load_corpus, run_generated};
 
-fn assert_corpus(language: &str, binary: &std::path::Path) {
-    let corpus = load_corpus(language);
-    let cases = corpus["cases"].as_array().expect("cases array");
-    let mut accepted = 0usize;
-    let mut unsupported = 0usize;
-    for case in cases {
-        let name = case["name"].as_str().expect("case name");
-        let input = case["input"].as_str().expect("case input");
-        let expect = &case["expect"];
-        let output: Output = run_generated(binary, language, None, input);
-        if expect["ok"].as_bool() == Some(true) {
-            assert!(
-                output.status.success(),
-                "{language}/{name}: generated driver failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let actual: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-                panic!(
-                    "{language}/{name}: invalid JSON output ({error}): {}",
-                    String::from_utf8_lossy(&output.stdout)
-                )
-            });
-            let expected = &expect["stream"];
-            assert_eq!(
-                &actual, expected,
-                "{language}/{name}: token stream mismatch\ninput: {input:?}"
-            );
-            accepted += 1;
-        } else {
-            assert_eq!(
-                output.status.code(),
-                Some(2),
-                "{language}/{name}: expected Unsupported failure, stderr: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let construct = expect["construct"].as_str().expect("construct");
-            assert!(
-                stderr.contains("Unsupported")
-                    && stderr.contains(&format!("construct: \"{construct}\"")),
-                "{language}/{name}: expected construct {construct:?} in {stderr}"
-            );
-            unsupported += 1;
-        }
-    }
-    assert!(accepted > 0, "{language}: corpus has no accepted cases");
-    let _ = unsupported;
+use semalume_codegen::{canonical, generate};
+
+fn parse_plan(source: &str) -> Value {
+    serde_json::from_str(source).expect("plan must be valid JSON")
 }
 
-#[test]
-fn plaintext_generated_matches_interpreter_golden() {
-    let source = semalume_codegen::generate(&fixture_request("plaintext", true)).expect("generate");
-    let binary = compile_generated("plaintext", &source);
-    assert_corpus("plaintext", &binary);
-}
-
-#[test]
-fn diff_generated_matches_interpreter_golden() {
-    let source = semalume_codegen::generate(&fixture_request("diff", true)).expect("generate");
-    let binary = compile_generated("diff", &source);
-    assert_corpus("diff", &binary);
-}
-
-#[test]
-fn json_generated_matches_interpreter_golden() {
-    let source = semalume_codegen::generate(&fixture_request("json", true)).expect("generate");
-    let binary = compile_generated("json", &source);
-    assert_corpus("json", &binary);
-}
-
-#[test]
-fn http_generated_dispatches_embedded_languages() {
-    let request = fixture_request("http", true);
-    let languages: Vec<&str> = request
-        .languages
+fn assert_canonical_plan(plan: &Value, main_language: &str) {
+    assert_eq!(plan["kind"], "semalume.compiled-plan");
+    assert_eq!(plan["schema_version"], "1.0.0");
+    assert_eq!(plan["plan_format_version"], 1);
+    assert_eq!(plan["main_language"], main_language);
+    assert_eq!(plan["checksum"], canonical::checksum(plan, &["checksum"]));
+    let languages = plan["languages"].as_array().expect("languages");
+    assert!(!languages.is_empty());
+    let ids: Vec<&str> = languages
         .iter()
-        .map(|source| source.language.as_str())
+        .map(|language| language["id"].as_str().expect("language id"))
         .collect();
-    assert_eq!(languages, vec!["http", "json", "plaintext"]);
-    let source = semalume_codegen::generate(&request).expect("generate");
-    let binary = compile_generated("http", &source);
-    assert_corpus("http", &binary);
-
-    // Embedded languages are also tokenizable directly in the closure.
-    let output = run_generated(&binary, "plaintext", None, "embedded text");
-    assert!(output.status.success());
-    let value: Value = serde_json::from_slice(&output.stdout).expect("json");
-    assert_eq!(value["language"], "plaintext");
-    assert_eq!(value["tokens"][0]["role"], "text");
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted, "plan languages must be sorted");
+    for language in languages {
+        let entries = language["entries"].as_array().expect("entries");
+        assert!(!entries.is_empty());
+        for entry in entries {
+            let atoms = entry["atoms"].as_array().expect("atoms");
+            assert!(entry["root"].as_u64().unwrap() < atoms.len() as u64);
+            if let Some(memo) = entry["memo_modes"].as_array() {
+                assert!(memo.is_empty() || memo.len() == atoms.len());
+            }
+        }
+        assert!(language["defaults"]["role"].is_string());
+        assert!(language["bindings"].is_array());
+        assert!(language["embeds"].is_array());
+    }
+    assert!(plan["char_classes"].is_array());
+    let sources = plan["sources"].as_array().expect("sources");
+    assert_eq!(sources.len(), languages.len());
+    for source in sources {
+        assert!(source["grammar_checksum"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+        assert!(source["semantics_checksum"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+        assert!(source["source_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:"));
+    }
 }
 
 #[test]
-fn missing_embedded_language_reports_explicit_diagnostic() {
-    let request = fixture_request("http", false);
-    assert_eq!(request.languages.len(), 1);
-    let source = semalume_codegen::generate(&request).expect("generate");
-    let binary = compile_generated("http_no_embedded", &source);
-    let input = "POST /api HTTP/1.1\nContent-Type: application/json\n\n{\"a\": 1}";
-    let output = run_generated(&binary, "http", None, input);
-    assert!(
-        output.status.success(),
-        "missing embedded language must not fail the outer parse: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value: Value = serde_json::from_slice(&output.stdout).expect("json");
-    let body_start = input.find("{\"a\"").expect("body offset");
-    let diagnostics = value["diagnostics"].as_array().expect("diagnostics");
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic["code"] == "embedded-language-missing"
-                && diagnostic["severity"] == "warning"
-                && diagnostic["message"] == "embedded language json is not loaded"
-                && diagnostic["offset"].as_u64() == Some(body_start as u64)
-        }),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
-    let token = value["tokens"]
+fn fixture_plans_are_canonical_and_include_provenance() {
+    for language in ["plaintext", "diff", "json", "http"] {
+        let request = support::fixture_request(language, true);
+        let plan = parse_plan(&generate(&request).expect("generate fixture plan"));
+        assert_canonical_plan(&plan, language);
+    }
+}
+
+#[test]
+fn http_plan_links_embedded_languages_and_direct_tokenization_entries() {
+    let request = support::fixture_request("http", true);
+    let plan = parse_plan(&generate(&request).expect("generate http plan"));
+    let ids: Vec<&str> = plan["languages"]
         .as_array()
-        .expect("tokens")
+        .unwrap()
         .iter()
-        .find(|token| token["offset"].as_u64() == Some(body_start as u64))
-        .expect("body token");
-    assert_eq!(token["role"], "text");
-    assert!(token.get("language").is_none());
+        .map(|language| language["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["http", "json", "plaintext"]);
+    let plaintext = &plan["languages"][2];
+    assert_eq!(plaintext["id"], "plaintext");
+    assert!(!plaintext["entries"].as_array().unwrap().is_empty());
 }
 
 #[test]
-fn embedded_depth_limit_is_diagnosed() {
+fn missing_embedded_language_keeps_declaration_without_linking_artifacts() {
+    let request = support::fixture_request("http", false);
+    assert_eq!(request.languages.len(), 1);
+    let plan = parse_plan(&generate(&request).expect("generate unlinked http plan"));
+    assert_canonical_plan(&plan, "http");
+    let ids: Vec<&str> = plan["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|language| language["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["http"]);
+    let embeds = plan["languages"][0]["embeds"].as_array().unwrap();
+    assert!(embeds.iter().any(|embed| embed["language"] == "json"));
+    assert!(embeds.iter().any(|embed| embed["language"] == "plaintext"));
+}
+
+#[test]
+fn embedded_depth_limit_and_binding_order_are_preserved_in_plan() {
     let grammar_json =
         std::fs::read_to_string(support::fixture_grammar("http")).expect("read http grammar");
     let classification_text = std::fs::read_to_string(support::fixture_classification("http"))
         .expect("read http classification");
     let mut classification: Value = serde_json::from_str(&classification_text).expect("json");
-    let embedded = classification["embedded"]
-        .as_array_mut()
-        .expect("embedded array");
-    for embed in embedded {
+    for embed in classification["embedded"].as_array_mut().unwrap() {
         embed["max_depth"] = Value::from(0);
     }
-    let checksum = semalume_codegen::canonical::checksum(&classification, &["checksum"]);
-    classification["checksum"] = Value::String(checksum);
+    classification["checksum"] = Value::String(canonical::checksum(&classification, &["checksum"]));
     let request = semalume_codegen::CodegenRequest {
         main_language: "http".to_string(),
         languages: vec![semalume_codegen::LanguageSource {
@@ -154,31 +118,13 @@ fn embedded_depth_limit_is_diagnosed() {
             classification_json: serde_json::to_string(&classification).expect("serialize"),
         }],
     };
-    let source = semalume_codegen::generate(&request).expect("generate");
-    let binary = compile_generated("http_depth_limit", &source);
-    let input = "POST /api HTTP/1.1\nContent-Type: application/json\n\n{\"a\": 1}";
-    let output = run_generated(&binary, "http", None, input);
-    assert!(
-        output.status.success(),
-        "depth limit must fall back to the outer token: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value: Value = serde_json::from_slice(&output.stdout).expect("json");
-    let diagnostics = value["diagnostics"].as_array().expect("diagnostics");
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic["code"] == "embedded-depth-limit"
-                && diagnostic["message"]
-                    == "embedded language json not entered: depth/cycle limit reached"
-        }),
-        "unexpected diagnostics: {diagnostics:?}"
-    );
-}
+    let plan = parse_plan(&generate(&request).expect("generate depth-limited plan"));
+    for embed in plan["languages"][0]["embeds"].as_array().unwrap() {
+        assert_eq!(embed["max_depth"], 0);
+    }
 
-#[test]
-fn path_bindings_win_over_rule_bindings_and_modifiers_are_normalized() {
     let classification_text = std::fs::read_to_string(support::fixture_classification("plaintext"))
-        .expect("read classification");
+        .expect("read plaintext classification");
     let mut classification: Value = serde_json::from_str(&classification_text).expect("json");
     classification["bindings"] = serde_json::json!([
         {
@@ -194,8 +140,7 @@ fn path_bindings_win_over_rule_bindings_and_modifiers_are_normalized() {
             "modifiers": ["b", "b", "a"]
         }
     ]);
-    let checksum = semalume_codegen::canonical::checksum(&classification, &["checksum"]);
-    classification["checksum"] = Value::String(checksum);
+    classification["checksum"] = Value::String(canonical::checksum(&classification, &["checksum"]));
     let grammar_json =
         std::fs::read_to_string(support::fixture_grammar("plaintext")).expect("read grammar");
     let request = semalume_codegen::CodegenRequest {
@@ -206,17 +151,48 @@ fn path_bindings_win_over_rule_bindings_and_modifiers_are_normalized() {
             classification_json: serde_json::to_string(&classification).expect("serialize"),
         }],
     };
-    let source = semalume_codegen::generate(&request).expect("generate");
-    let binary = compile_generated("plaintext_path_binding", &source);
-    let output = run_generated(&binary, "plaintext", None, "abc");
-    assert!(
-        output.status.success(),
-        "path binding run failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value: Value = serde_json::from_slice(&output.stdout).expect("json");
-    let tokens = value["tokens"].as_array().expect("tokens");
-    assert_eq!(tokens.len(), 1);
-    assert_eq!(tokens[0]["role"], "path.role");
-    assert_eq!(tokens[0]["modifiers"], serde_json::json!(["a", "b"]));
+    let plan = parse_plan(&generate(&request).expect("generate binding plan"));
+    let bindings = plan["languages"][0]["bindings"].as_array().unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0]["kind"], "rule");
+    assert_eq!(bindings[0]["modifiers"], serde_json::json!(["a", "z"]));
+    assert_eq!(bindings[1]["kind"], "path");
+    assert_eq!(bindings[1]["modifiers"], serde_json::json!(["a", "b"]));
+}
+
+#[test]
+fn lazy_repetition_and_trivia_atoms_compile_to_plan_data() {
+    let grammar_json =
+        std::fs::read_to_string(support::fixture_grammar("plaintext")).expect("read grammar");
+    let mut parg: Value = serde_json::from_str(&grammar_json).expect("json");
+    let atoms = parg["entries"]["main"]["grammar"]["atoms"]
+        .as_array_mut()
+        .expect("atoms");
+    atoms.push(serde_json::json!({
+        "LazyRepetition": {"atom": 0, "min": 0, "max": null, "tag": "Repetition"}
+    }));
+    atoms.push(serde_json::json!({
+        "Trivia": {"atom": 0}
+    }));
+    let parg_json = canonical::checksum(&parg, &["checksum", "byte_checksum"]);
+    parg["checksum"] = Value::String(parg_json);
+    let grammar_json = serde_json::to_string(&parg).expect("serialize");
+    let classification_text = std::fs::read_to_string(support::fixture_classification("plaintext"))
+        .expect("read classification");
+    let mut classification: Value = serde_json::from_str(&classification_text).expect("json");
+    classification["grammar"]["checksum"] = parg["checksum"].clone();
+    classification["checksum"] = Value::String(canonical::checksum(&classification, &["checksum"]));
+    let request = semalume_codegen::CodegenRequest {
+        main_language: "plaintext".to_string(),
+        languages: vec![semalume_codegen::LanguageSource {
+            language: "plaintext".to_string(),
+            grammar_json,
+            classification_json: serde_json::to_string(&classification).expect("serialize"),
+        }],
+    };
+    let plan_source = generate(&request).expect("generate lazy/trivia plan");
+    let plan = parse_plan(&plan_source);
+    assert_canonical_plan(&plan, "plaintext");
+    assert!(plan_source.contains("\"LazyRepetition\""));
+    assert!(plan_source.contains("\"Trivia\""));
 }

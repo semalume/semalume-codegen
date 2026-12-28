@@ -1,14 +1,13 @@
-//! Broad differential tests: generated Rust matchers vs the `semalume`
-//! interpreter across the sealed language artifacts in the workspace's
+//! Broad differential tests: compiled plans vs the `semalume` interpreter
+//! across the sealed language artifacts in the workspace's
 //! `build/artifacts/languages` corpus (skipped when the artifacts are absent,
 //! so CI without the sibling artifacts stays green), plus synthetic grammars
 //! covering the state/lookbehind/capture/Unicode constructs.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 
+use semalume::compiled::CompiledPlan;
 use semalume::Lexicon;
 use semalume_codegen::canonical;
 use semalume_codegen::{generate, load_request, CodegenRequest, LanguageSource};
@@ -158,91 +157,8 @@ fn atom_count(dir: &Path, language: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn rustc_path() -> String {
-    if let Ok(rustc) = std::env::var("RUSTC") {
-        if !rustc.is_empty() {
-            return rustc;
-        }
-    }
-    if let Ok(cargo) = std::env::var("CARGO") {
-        let candidate = Path::new(&cargo).with_file_name("rustc");
-        if candidate.exists() {
-            return candidate.to_string_lossy().into_owned();
-        }
-    }
-    "rustc".to_string()
-}
-
-fn compile_generated(tag: &str, source: &str) -> PathBuf {
-    let root = std::env::var("CARGO_TARGET_TMPDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir().join("semalume-codegen-corpus"))
-        .join(tag);
-    std::fs::create_dir_all(&root).expect("create build dir");
-    let generated = root.join("generated.rs");
-    let driver = root.join("driver.rs");
-    let binary = root.join("driver");
-    std::fs::write(&generated, source).expect("write generated source");
-    std::fs::write(
-        &driver,
-        "\
-#[path = \"generated.rs\"]
-mod generated;
-
-use std::io::Read;
-
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let language = args.get(1).map(String::as_str).unwrap_or(\"\");
-    let entry = args.get(2).filter(|value| !value.is_empty()).map(String::as_str);
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).expect(\"read stdin\");
-    match generated::tokenize_language(language, entry, &input) {
-        Ok(stream) => println!(\"{}\", stream.to_json()),
-        Err(error) => {
-            eprintln!(\"UNSUPPORTED:{error:?}\");
-            std::process::exit(2);
-        }
-    }
-}
-",
-    )
-    .expect("write driver");
-    let output = Command::new(rustc_path())
-        .arg("--edition=2021")
-        .arg(&driver)
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .expect("invoke rustc");
-    assert!(
-        output.status.success(),
-        "rustc failed for {tag}:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    binary
-}
-
-fn run_generated(binary: &Path, language: &str, input: &str) -> Output {
-    let mut child = Command::new(binary)
-        .arg(language)
-        .arg("")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn generated driver");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(input.as_bytes())
-        .expect("write input");
-    child.wait_with_output().expect("wait generated driver")
-}
-
 fn assert_streams_match(
-    binary: &Path,
+    plan: &CompiledPlan,
     lexicon: &Lexicon,
     language: &str,
     inputs: &[String],
@@ -250,44 +166,38 @@ fn assert_streams_match(
     let mut compared = 0usize;
     let mut fallback = 0usize;
     for input in inputs {
-        let generated = run_generated(binary, language, input);
         let interpreter = lexicon.tokenize(language, None, input);
-        if generated.status.success() {
-            let actual = String::from_utf8(generated.stdout).expect("utf8");
-            let actual = actual.trim_end();
-            let interpreter = interpreter.unwrap_or_else(|error| {
-                panic!(
-                    "{language}: generated succeeded but interpreter failed on {input:?}: {error}"
-                )
-            });
-            let expected = interpreter.canonical_json();
-            assert_eq!(
-                actual, expected,
-                "{language}: byte mismatch on input {input:?}"
-            );
-            compared += 1;
-        } else {
-            assert_eq!(
-                generated.status.code(),
-                Some(2),
-                "{language}: unexpected generated failure on {input:?}: {}",
-                String::from_utf8_lossy(&generated.stderr)
-            );
-            let stderr = String::from_utf8_lossy(&generated.stderr);
-            assert!(
-                stderr.contains("Unsupported"),
-                "{language}: expected explicit Unsupported error, got {stderr}"
-            );
-            if let Ok(stream) = interpreter {
-                let recovered = stream.diagnostics.iter().any(|diagnostic| {
-                    diagnostic.code == "parse-recovery" || diagnostic.code == "parse-failed"
+        match plan.tokenize(language, None, input) {
+            Ok(stream) => {
+                let interpreter = interpreter.unwrap_or_else(|error| {
+                    panic!(
+                        "{language}: compiled plan succeeded but interpreter failed on {input:?}: {error}"
+                    )
                 });
-                assert!(
-                    recovered,
-                    "{language}: generated fell back but interpreter parsed {input:?} cleanly"
+                assert_eq!(
+                    stream.to_json(),
+                    interpreter.canonical_json(),
+                    "{language}: byte mismatch on input {input:?}"
                 );
+                compared += 1;
             }
-            fallback += 1;
+            Err(error) => {
+                let text = error.to_string();
+                assert!(
+                    text.contains("unsupported construct"),
+                    "{language}: expected explicit Unsupported error on {input:?}, got {text}"
+                );
+                if let Ok(stream) = interpreter {
+                    let recovered = stream.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code == "parse-recovery" || diagnostic.code == "parse-failed"
+                    });
+                    assert!(
+                        recovered,
+                        "{language}: compiled plan fell back but interpreter parsed {input:?} cleanly"
+                    );
+                }
+                fallback += 1;
+            }
         }
     }
     (compared, fallback)
@@ -354,7 +264,8 @@ fn byte_identical_generated_vs_interpreter_across_artifact_corpus() {
         let request = combined_request(&dir, batch);
         let source = generate(&request)
             .unwrap_or_else(|error| panic!("generate batch {batch_index} ({batch:?}): {error}"));
-        let binary = compile_generated(&format!("corpus-batch-{batch_index}"), &source);
+        let plan = CompiledPlan::from_json(&source)
+            .unwrap_or_else(|error| panic!("parse batch {batch_index} plan: {error}"));
         for language in batch {
             let mut lexicon = Lexicon::new();
             lexicon
@@ -364,7 +275,7 @@ fn byte_identical_generated_vs_interpreter_across_artifact_corpus() {
                     &classification_path(&dir, language),
                 )
                 .unwrap_or_else(|error| panic!("load interpreter {language}: {error}"));
-            let (compared, fallback) = assert_streams_match(&binary, &lexicon, language, &inputs);
+            let (compared, fallback) = assert_streams_match(&plan, &lexicon, language, &inputs);
             total_compared += compared;
             total_fallback += fallback;
         }
@@ -543,14 +454,15 @@ fn synthetic_languages() -> Vec<(String, String, String, Vec<String>)> {
         named("ok", 0),
         {"StateSet": {"slot": "ctx", "value": "one"}},
         {"Str": {"pattern": "x"}},
-        {"Sequence": {"atoms": [2, 3]}},
+        {"Sequence": {"atoms": [2, 10]}},
         {"StateEq": {"slot": "ctx", "value": "base"}},
         {"Sequence": {"atoms": [5, 1]}},
         {"Alternative": {"atoms": [4, 6]}},
         {"StateSet": {"slot": "ctx", "value": "base"}},
-        {"Sequence": {"atoms": [8, 7]}}
+        {"Sequence": {"atoms": [8, 7]}},
+        named("x_token", 3)
     ]);
-    let rollback_bindings = bindings_for(&["ok"]);
+    let rollback_bindings = bindings_for(&["ok", "x_token"]);
     let (grammar, classification) =
         sealed_pair("synth_rollback", rollback_atoms, 9, rollback_bindings);
     languages.push((
@@ -774,14 +686,14 @@ fn synthetic_constructs_match_interpreter() {
         languages: sources,
     };
     let source = generate(&request).expect("generate synthetic languages");
-    let binary = compile_generated("synthetic-constructs", &source);
+    let plan = CompiledPlan::from_json(&source).expect("parse synthetic plan");
 
     for (language, grammar_json, classification_json, inputs) in &languages {
         let mut lexicon = Lexicon::new();
         lexicon
             .load_language_from_json(language, grammar_json, classification_json)
             .unwrap_or_else(|error| panic!("load synthetic {language}: {error}"));
-        let (compared, fallback) = assert_streams_match(&binary, &lexicon, language, inputs);
+        let (compared, fallback) = assert_streams_match(&plan, &lexicon, language, inputs);
         assert!(
             compared > 0,
             "{language}: no accepted synthetic comparisons ({fallback} fallbacks)"
