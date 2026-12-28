@@ -1,15 +1,14 @@
-//! Differential benchmark: generated standalone code vs the `semalume`
-//! interpreter (cold start + steady state) with correctness gating and a
-//! steady-state speedup assertion.
+//! Differential benchmark: canonical compiled plan executed by the `semalume`
+//! shared runtime vs the `semalume` interpreter (cold start + steady state)
+//! with correctness gating and a steady-state speedup assertion.
 //!
 //! Run with `cargo bench --manifest-path differential-tests/Cargo.toml --bench tokenize`.
 
-#[path = "../../tests/fixtures/generated/json.rs"]
-mod generated_json;
-
 use std::time::Instant;
 
+use semalume::compiled::CompiledPlan;
 use semalume::Lexicon;
+use semalume_codegen::{generate, load_request};
 
 fn make_document(entries: usize) -> String {
     let mut out = String::from("{\n  \"items\": [");
@@ -30,6 +29,9 @@ fn main() {
     let root = manifest.parent().expect("repo root");
     let grammar = root.join("tests/fixtures/languages/json/json.parg.json");
     let classification = root.join("tests/fixtures/languages/json/json.smls.json");
+    let request = load_request(&grammar, &classification, Some("json"), None, false)
+        .expect("load json request");
+    let plan_source = generate(&request).expect("generate json plan");
 
     let document = make_document(120);
 
@@ -43,15 +45,18 @@ fn main() {
         .expect("interpreter tokenize");
     let interpreter_cold = interpreter_cold_start.elapsed();
 
-    let generated_cold_start = Instant::now();
-    let generated_first = generated_json::tokenize(&document).expect("generated tokenize");
-    let generated_cold = generated_cold_start.elapsed();
+    let compiled_cold_start = Instant::now();
+    let plan = CompiledPlan::from_json(&plan_source).expect("parse compiled plan");
+    let compiled_first = plan
+        .tokenize("json", None, &document)
+        .expect("compiled tokenize");
+    let compiled_cold = compiled_cold_start.elapsed();
 
     let interpreter_json = interpreter_first.canonical_json();
-    let generated_json_first = generated_first.to_json();
+    let compiled_json_first = compiled_first.to_json();
     assert_eq!(
-        interpreter_json, generated_json_first,
-        "generated output must be byte-identical to the interpreter"
+        interpreter_json, compiled_json_first,
+        "compiled output must be byte-identical to the interpreter"
     );
 
     let iterations = 50u32;
@@ -62,15 +67,16 @@ fn main() {
             .tokenize("json", None, &document)
             .expect("interpreter warmup")
             .canonical_json();
-        let _ = generated_json::tokenize(&document)
-            .expect("generated warmup")
+        let _ = plan
+            .tokenize("json", None, &document)
+            .expect("compiled warmup")
             .to_json();
     }
 
     // Interleave short measurement rounds and keep the fastest average per
     // side: the minimum is robust to scheduler/CPU-frequency noise.
     let mut interpreter_steady = std::time::Duration::MAX;
-    let mut generated_steady = std::time::Duration::MAX;
+    let mut compiled_steady = std::time::Duration::MAX;
     for _ in 0..5 {
         let interpreter_start = Instant::now();
         for _ in 0..iterations {
@@ -80,32 +86,33 @@ fn main() {
                 .canonical_json();
         }
         let interpreter_round = interpreter_start.elapsed() / iterations;
-        let generated_start = Instant::now();
+        let compiled_start = Instant::now();
         for _ in 0..iterations {
-            let _ = generated_json::tokenize(&document)
-                .expect("generated steady")
+            let _ = plan
+                .tokenize("json", None, &document)
+                .expect("compiled steady")
                 .to_json();
         }
-        let generated_round = generated_start.elapsed() / iterations;
+        let compiled_round = compiled_start.elapsed() / iterations;
         if interpreter_round < interpreter_steady {
             interpreter_steady = interpreter_round;
         }
-        if generated_round < generated_steady {
-            generated_steady = generated_round;
+        if compiled_round < compiled_steady {
+            compiled_steady = compiled_round;
         }
     }
 
-    let speedup = interpreter_steady.as_secs_f64() / generated_steady.as_secs_f64();
+    let speedup = interpreter_steady.as_secs_f64() / compiled_steady.as_secs_f64();
     println!("interpreter cold start (load + first tokenize): {interpreter_cold:?}");
-    println!("generated cold start (first tokenize): {generated_cold:?}");
+    println!("compiled plan cold start (parse + first tokenize): {compiled_cold:?}");
     println!("interpreter steady state: average {interpreter_steady:?} over {iterations} runs");
-    println!("generated steady state: average {generated_steady:?} over {iterations} runs");
+    println!("compiled plan steady state: average {compiled_steady:?} over {iterations} runs");
     println!("steady-state speedup: {speedup:.2}x");
 
     // Gate: byte-identical output above, and the compiled matcher must beat
     // the interpreter on the acceptance benchmark.
     assert!(
-        generated_steady < interpreter_steady,
-        "generated steady state {generated_steady:?} is not faster than interpreter {interpreter_steady:?} ({speedup:.2}x)"
+        compiled_steady < interpreter_steady,
+        "compiled steady state {compiled_steady:?} is not faster than interpreter {interpreter_steady:?} ({speedup:.2}x)"
     );
 }
