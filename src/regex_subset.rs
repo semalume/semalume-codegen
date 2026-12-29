@@ -286,12 +286,15 @@ mod tests {
                 .iter()
                 .any(|&(start, end)| start <= code && code <= end));
         }
-        assert_eq!(symbols, vec![
-            (b'!' as u32, b'!' as u32),
-            (b':' as u32, b':' as u32),
-            (b'<' as u32, b'>' as u32),
-            (b'~' as u32, b'~' as u32),
-        ]);
+        assert_eq!(
+            symbols,
+            vec![
+                (b'!' as u32, b'!' as u32),
+                (b':' as u32, b':' as u32),
+                (b'<' as u32, b'>' as u32),
+                (b'~' as u32, b'~' as u32),
+            ]
+        );
     }
 
     #[test]
