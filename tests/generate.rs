@@ -276,3 +276,177 @@ fn checked_in_json_plan_sample_is_up_to_date() {
          --output tests/fixtures/generated/json.plan.json"
     );
 }
+
+fn fixture_pair_strings(language: &str) -> (String, String) {
+    let (mut parg, mut classification) = read_fixture_pair(language);
+    let grammar_json = finalize_parg(&mut parg);
+    let classification_json = finalize_classification(&mut classification);
+    (grammar_json, classification_json)
+}
+
+fn classification_with_delegate(language: &str, delegate: Value) -> (String, String) {
+    let (mut parg, mut classification) = read_fixture_pair(language);
+    classification["delegate"] = delegate;
+    let grammar_json = finalize_parg(&mut parg);
+    classification["grammar"]["checksum"] = parg["checksum"].clone();
+    let classification_json = finalize_classification(&mut classification);
+    (grammar_json, classification_json)
+}
+
+#[test]
+fn delegate_metadata_is_emitted_with_resolved_dependencies() {
+    let delegate = serde_json::json!({
+        "kind": "delegating",
+        "root": {"language": "plaintext", "entry": "main"},
+        "language": {"language": "json", "entry": "main"}
+    });
+    let (plaintext_grammar, plaintext_classification) =
+        classification_with_delegate("plaintext", delegate);
+    let (json_grammar, json_classification) = fixture_pair_strings("json");
+    let request = CodegenRequest {
+        main_language: "plaintext".to_string(),
+        languages: vec![
+            LanguageSource {
+                language: "plaintext".to_string(),
+                grammar_json: plaintext_grammar,
+                classification_json: plaintext_classification,
+            },
+            LanguageSource {
+                language: "json".to_string(),
+                grammar_json: json_grammar,
+                classification_json: json_classification,
+            },
+        ],
+    };
+    let plan: Value = serde_json::from_str(&generate(&request).expect("generate delegate plan"))
+        .expect("plan JSON");
+    assert_eq!(plan["main_language"], "plaintext");
+    let languages = plan["languages"].as_array().expect("languages");
+    let ids: Vec<&str> = languages
+        .iter()
+        .map(|language| language["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["json", "plaintext"]);
+    let plaintext = languages
+        .iter()
+        .find(|language| language["id"] == "plaintext")
+        .expect("plaintext language");
+    assert_eq!(plaintext["delegate"]["kind"], "delegating");
+    assert_eq!(plaintext["delegate"]["root"]["language"], "plaintext");
+    assert_eq!(plaintext["delegate"]["root"]["entry"], "main");
+    assert_eq!(plaintext["delegate"]["language"]["language"], "json");
+    assert_eq!(plaintext["delegate"]["language"]["entry"], "main");
+    assert_eq!(plaintext["delegate"]["needle"], "other");
+    let json = languages
+        .iter()
+        .find(|language| language["id"] == "json")
+        .expect("json language");
+    assert!(json.get("delegate").is_none());
+    assert!(plan["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|source| source["language"] == "json"));
+}
+
+#[test]
+fn delegate_target_must_be_loaded_and_declared() {
+    let delegate = serde_json::json!({
+        "kind": "delegating",
+        "root": {"language": "plaintext", "entry": "main"},
+        "language": {"language": "json", "entry": "main"},
+        "needle": "other"
+    });
+    let (grammar_json, classification_json) = classification_with_delegate("plaintext", delegate);
+    let error = generate(&request_for("plaintext", grammar_json, classification_json))
+        .expect_err("missing delegate language must fail");
+    match error {
+        CodegenError::Unsupported { construct, detail } => {
+            assert_eq!(construct, "delegate");
+            assert!(detail.contains("\"json\""), "{detail}");
+            assert!(detail.contains("not loaded"), "{detail}");
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+
+    let literate = serde_json::json!({
+        "kind": "literate",
+        "base": {"language": "plaintext", "entry": "main"},
+        "tex": {"language": "json", "entry": "missing"},
+        "style": "auto"
+    });
+    let (plaintext_grammar, plaintext_classification) =
+        classification_with_delegate("plaintext", literate);
+    let (json_grammar, json_classification) = fixture_pair_strings("json");
+    let request = CodegenRequest {
+        main_language: "plaintext".to_string(),
+        languages: vec![
+            LanguageSource {
+                language: "plaintext".to_string(),
+                grammar_json: plaintext_grammar,
+                classification_json: plaintext_classification,
+            },
+            LanguageSource {
+                language: "json".to_string(),
+                grammar_json: json_grammar,
+                classification_json: json_classification,
+            },
+        ],
+    };
+    let error = generate(&request).expect_err("missing delegate entry must fail");
+    match error {
+        CodegenError::InvalidArtifact { detail } => {
+            assert!(detail.contains("delegate entry `json.missing`"), "{detail}");
+        }
+        other => panic!("expected InvalidArtifact, got {other:?}"),
+    }
+}
+
+#[test]
+fn load_request_resolves_delegate_dependencies_from_sibling_directories() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("semalume-codegen-tests")
+        .join("delegate-siblings");
+    std::fs::create_dir_all(root.join("plaintext")).expect("create plaintext dir");
+    std::fs::create_dir_all(root.join("json")).expect("create json dir");
+    let delegate = serde_json::json!({
+        "kind": "delegating",
+        "root": {"language": "plaintext", "entry": "main"},
+        "language": {"language": "json", "entry": "main"},
+        "needle": "other"
+    });
+    let (plaintext_grammar, plaintext_classification) =
+        classification_with_delegate("plaintext", delegate);
+    let (json_grammar, json_classification) = fixture_pair_strings("json");
+    std::fs::write(
+        root.join("plaintext/plaintext.parg.json"),
+        plaintext_grammar,
+    )
+    .expect("write plaintext grammar");
+    std::fs::write(
+        root.join("plaintext/plaintext.smls.json"),
+        plaintext_classification,
+    )
+    .expect("write plaintext classification");
+    std::fs::write(root.join("json/json.parg.json"), json_grammar).expect("write json grammar");
+    std::fs::write(root.join("json/json.smls.json"), json_classification)
+        .expect("write json classification");
+    let request = load_request(
+        &root.join("plaintext/plaintext.parg.json"),
+        &root.join("plaintext/plaintext.smls.json"),
+        Some("plaintext"),
+        None,
+        true,
+    )
+    .expect("load request with delegate dependencies");
+    let mut languages: Vec<&str> = request
+        .languages
+        .iter()
+        .map(|source| source.language.as_str())
+        .collect();
+    languages.sort_unstable();
+    assert_eq!(languages, vec!["json", "plaintext"]);
+    let plan: Value = serde_json::from_str(&generate(&request).expect("generate delegate plan"))
+        .expect("plan JSON");
+    assert_eq!(plan["languages"].as_array().unwrap().len(), 2);
+}

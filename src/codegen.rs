@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::artifact::{
-    discover_classification, load_artifact, Binding, ClassificationDocument, Defaults, Embed,
-    LanguageArtifact, PargDocument,
+    discover_classification, load_artifact, Binding, ClassificationDocument, Defaults,
+    DelegateDocument, Embed, LanguageArtifact, PargDocument,
 };
 use crate::canonical;
 use crate::error::CodegenError;
@@ -85,12 +85,25 @@ pub fn load_request(
                 };
                 discover_classification(&sources[index].classification_json)?
             };
-            for embed in discovery.embedded {
-                if visited.contains(&embed.language) {
+            let mut dependencies: Vec<String> = discovery
+                .embedded
+                .iter()
+                .map(|embed| embed.language.clone())
+                .collect();
+            if let Some(delegate) = &discovery.delegate {
+                dependencies.extend(
+                    delegate
+                        .references()
+                        .into_iter()
+                        .map(|reference| reference.language.clone()),
+                );
+            }
+            for dependency in dependencies {
+                if visited.contains(&dependency) {
                     continue;
                 }
                 let candidates =
-                    embedded_candidates(&current_classification, &embed.language, languages_dir);
+                    embedded_candidates(&current_classification, &dependency, languages_dir);
                 for (grammar_candidate, classification_candidate) in candidates {
                     if !grammar_candidate.exists() || !classification_candidate.exists() {
                         continue;
@@ -98,22 +111,22 @@ pub fn load_request(
                     let grammar_json = std::fs::read_to_string(&grammar_candidate)?;
                     let classification_json = std::fs::read_to_string(&classification_candidate)?;
                     // Only accept a pair whose classification declares the
-                    // embedded language id; otherwise keep searching.
+                    // dependency language id; otherwise keep searching.
                     let candidate_discovery = match discover_classification(&classification_json) {
                         Ok(discovery) => discovery,
                         Err(_) => continue,
                     };
-                    if candidate_discovery.language != embed.language {
+                    if candidate_discovery.language != dependency {
                         continue;
                     }
-                    visited.insert(embed.language.clone());
+                    visited.insert(dependency.clone());
                     let classification_path = classification_candidate.clone();
                     sources.push(LanguageSource {
-                        language: embed.language.clone(),
+                        language: dependency.clone(),
                         grammar_json,
                         classification_json,
                     });
-                    queue.push((embed.language.clone(), classification_path));
+                    queue.push((dependency.clone(), classification_path));
                     break;
                 }
             }
@@ -198,6 +211,29 @@ pub fn generate(request: &CodegenRequest) -> Result<String, CodegenError> {
     })?;
     let main_entry = main.classification.grammar.entry.clone();
 
+    for (language_id, artifact) in &by_language {
+        let Some(delegate) = &artifact.classification.delegate else {
+            continue;
+        };
+        for reference in delegate.references() {
+            let Some(target) = by_language.get(&reference.language) else {
+                return Err(CodegenError::unsupported(
+                    "delegate",
+                    format!(
+                        "language {language_id}: delegate language {:?} is not loaded",
+                        reference.language
+                    ),
+                ));
+            };
+            if !target.parg.entries.contains_key(&reference.entry) {
+                return Err(CodegenError::invalid(format!(
+                    "language {language_id}: delegate entry `{}.{}` is not declared",
+                    reference.language, reference.entry
+                )));
+            }
+        }
+    }
+
     let mut pool = ClassPool::default();
     let mut compiled = Vec::with_capacity(by_language.len());
     let mut sources = Vec::with_capacity(by_language.len());
@@ -259,6 +295,8 @@ struct CompiledLanguage {
     defaults: Defaults,
     bindings: Vec<CompiledBinding>,
     embeds: Vec<CompiledEmbed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegate: Option<DelegateDocument>,
 }
 
 #[derive(Serialize)]
@@ -589,6 +627,7 @@ fn compile_language(
         defaults: classification.defaults.clone(),
         bindings,
         embeds,
+        delegate: classification.delegate.clone(),
     })
 }
 
