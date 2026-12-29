@@ -8,9 +8,12 @@
 //! Unicode scalar classes. The generated runtime carries only the resulting
 //! ranges, so it needs no regex engine and no Unicode tables at runtime.
 //!
-//! Anything whose HIR is not a fixed sequence of character classes
-//! (repetition, alternation, anchors/look-around) is rejected with an explicit
-//! reason; the generator never guesses at regex semantics.
+//! A single-character alternation (every branch is one class or one literal
+//! character, e.g. `(?:[\p{L}]|[\p{N}]|_)`) is folded into the union character
+//! class. Anything whose HIR is not a fixed sequence of character classes
+//! (repetition, multi-character alternation branches, anchors/look-around) is
+//! rejected with an explicit reason; the generator never guesses at regex
+//! semantics.
 
 use regex_syntax::hir::{Class, Hir, HirKind};
 use regex_syntax::ParserBuilder;
@@ -86,7 +89,27 @@ fn collect_units(hir: &Hir, pattern: &str, units: &mut Vec<Vec<(u32, u32)>>) -> 
         HirKind::Look(_) => Err(format!(
             "regex pattern {pattern:?} uses an anchor or look-around outside the generated subset"
         )),
-        HirKind::Repetition(_) | HirKind::Alternation(_) => Err(format!(
+        HirKind::Alternation(items) => {
+            // Accept only alternations where every branch matches exactly one
+            // character (single class or single literal): the alternation is
+            // then exactly the union class. Multi-unit or empty branches are
+            // not fixed single-character sequences and stay rejected (never
+            // union sequences positionally, which would accept mixed picks).
+            let mut ranges: Vec<(u32, u32)> = Vec::new();
+            for item in items {
+                let mut branch_units: Vec<Vec<(u32, u32)>> = Vec::new();
+                collect_units(item, pattern, &mut branch_units)?;
+                if branch_units.len() != 1 {
+                    return Err(format!(
+                        "regex pattern {pattern:?} is outside the generated subset (alternation branches must each match a single character)"
+                    ));
+                }
+                ranges.extend(branch_units.pop().expect("one unit"));
+            }
+            units.push(normalize_ranges(&ranges));
+            Ok(())
+        }
+        HirKind::Repetition(_) => Err(format!(
             "regex pattern {pattern:?} is outside the generated subset (only single-character classes and fixed literals are accepted)"
         )),
     }
@@ -238,5 +261,58 @@ mod tests {
         assert!(!units[0]
             .iter()
             .any(|&(s, e)| s <= '\n' as u32 && '\n' as u32 <= e));
+    }
+
+    #[test]
+    fn single_character_alternations_union_into_one_class() {
+        let ranges = class(r"(?:[\p{L}]|[\p{N}]|_)");
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= 'A' as u32 && 'A' as u32 <= end));
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= '7' as u32 && '7' as u32 <= end));
+        assert!(ranges
+            .iter()
+            .any(|&(start, end)| start <= '_' as u32 && '_' as u32 <= end));
+        assert!(!ranges
+            .iter()
+            .any(|&(start, end)| start <= ' ' as u32 && ' ' as u32 <= end));
+
+        let symbols = class(r"(?:=|<|>|~|!|:)");
+        for character in ['=', '<', '>', '~', '!', ':'] {
+            let code = character as u32;
+            assert!(symbols
+                .iter()
+                .any(|&(start, end)| start <= code && code <= end));
+        }
+        assert_eq!(symbols, vec![
+            (b'!' as u32, b'!' as u32),
+            (b':' as u32, b':' as u32),
+            (b'<' as u32, b'>' as u32),
+            (b'~' as u32, b'~' as u32),
+        ]);
+    }
+
+    #[test]
+    fn nested_alternation_folds_inside_concat() {
+        let compiled = compile_re(r"(?:(?:a|b)|c)d").unwrap();
+        let units = compiled.units();
+        assert_eq!(units.len(), 2);
+        for character in ['a', 'b', 'c'] {
+            let code = character as u32;
+            assert!(units[0]
+                .iter()
+                .any(|&(start, end)| start <= code && code <= end));
+        }
+        assert_eq!(units[1], &[(b'd' as u32, b'd' as u32)]);
+    }
+
+    #[test]
+    fn rejects_multi_character_alternation_branches() {
+        assert!(compile_re("(?:ab|cd)").is_err());
+        assert!(compile_re("(?:a|bc)").is_err());
+        assert!(compile_re("(?:a|)").is_err());
+        assert!(compile_re("(?:a|b)+").is_err());
     }
 }
