@@ -78,6 +78,49 @@ fn default_depth() -> usize {
     4
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LanguageRef {
+    pub language: String,
+    pub entry: String,
+}
+
+fn default_needle() -> String {
+    "other".to_string()
+}
+
+fn default_style() -> String {
+    "auto".to_string()
+}
+
+/// Lexer composition declared by a semantics package: Pygments
+/// `DelegatingLexer` (`delegating`) or `LiterateLexer` (`literate`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DelegateDocument {
+    Delegating {
+        root: LanguageRef,
+        language: LanguageRef,
+        #[serde(default = "default_needle")]
+        needle: String,
+    },
+    Literate {
+        base: LanguageRef,
+        tex: LanguageRef,
+        #[serde(default = "default_style")]
+        style: String,
+    },
+}
+
+impl DelegateDocument {
+    /// Every referenced language/entry pair needed to run this delegate.
+    pub fn references(&self) -> Vec<&LanguageRef> {
+        match self {
+            DelegateDocument::Delegating { root, language, .. } => vec![root, language],
+            DelegateDocument::Literate { base, tex, .. } => vec![base, tex],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClassificationDocument {
     pub kind: String,
@@ -91,6 +134,8 @@ pub struct ClassificationDocument {
     pub bindings: Vec<Binding>,
     #[serde(default)]
     pub embedded: Vec<Embed>,
+    #[serde(default)]
+    pub delegate: Option<DelegateDocument>,
     pub checksum: String,
 }
 
@@ -129,6 +174,8 @@ pub struct ClassificationDiscovery {
     pub language: String,
     #[serde(default)]
     pub embedded: Vec<Embed>,
+    #[serde(default)]
+    pub delegate: Option<DelegateDocument>,
 }
 
 pub fn discover_classification(
